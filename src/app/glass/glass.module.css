@@ -162,8 +162,20 @@
 
 @media (max-width: 600px) {
 	.header { gap: 6px; }
-	.filters { gap: 5px; padding-bottom: 10px; }
-	.filters a { font-size: .82rem; padding: 6px 10px; min-height: 38px; }
+	.filters {
+		gap: 6px;
+		padding: 3px 3px 10px;
+		margin-top: 10px;
+		flex-wrap: nowrap;
+		overflow-x: auto;
+		scrollbar-width: thin;
+	}
+	.filters a {
+		flex: none;
+		font-size: .85rem;
+		padding: 6px 12px;
+		min-height: 42px;
+	}
 	.toolbar { padding: 9px 0 12px; }
 	.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 26px; }
 	.card h2 { font-size: .96rem; margin-top: 8px; }

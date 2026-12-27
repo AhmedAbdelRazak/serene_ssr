@@ -39,6 +39,24 @@ export default DisplayImages;
 const ImageCarousel = styled.div`
 	min-height: 700px;
 
+	/* Slick includes cloned slides in the server HTML. Keep them in one
+	   clipped row even before Ant's client styles and drag handlers load. */
+	.ant-carousel .slick-list {
+		position: relative;
+		overflow: hidden;
+	}
+
+	.ant-carousel .slick-track {
+		position: relative;
+		display: flex;
+		flex-wrap: nowrap;
+	}
+
+	.ant-carousel .slick-slide {
+		flex: none;
+		line-height: 0;
+	}
+
 	.ant-carousel,
 	.slick-slider,
 	.slick-list,
@@ -68,17 +86,26 @@ const ImageCarousel = styled.div`
 		}
 	}
 
+	.ant-carousel .slick-dots {
+		display: flex;
+		justify-content: center;
+		gap: 4px;
+		list-style: none;
+		padding: 0;
+		margin: 12px 0;
+	}
+
 	.ant-carousel .slick-dots li {
-		width: 30px; /* Line width */
-		height: 2px; /* Line height */
-		background-color: #fbeeee !important;
+		width: 30px;
+		height: 4px;
+		background-color: #b4c4b9 !important;
 		border: none;
 		margin: 0 2px;
 		cursor: pointer;
 		transition: background-color 0.6s ease;
 
 		&.slick-active {
-			background-color: #f6dede !important;
+			background-color: #285442 !important;
 		}
 
 		button {

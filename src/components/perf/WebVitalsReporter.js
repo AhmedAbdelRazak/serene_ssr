@@ -17,7 +17,7 @@ function getPageGroup(pathname = "") {
 	if (safePath === "/") return "home";
 	if (safePath === "/about") return "about";
 	if (safePath === "/contact") return "contact";
-	if (safePath === "/our-products") return "shop-list";
+	if (safePath === "/our-products" || safePath === "/glass") return "shop-list";
 	if (safePath === "/custom-gifts") return "pod-list";
 	if (safePath === "/cookie-policy") return "cookie-policy";
 	if (safePath === "/privacy-policy-terms-conditions") return "privacy-policy";

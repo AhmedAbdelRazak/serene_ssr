@@ -18,6 +18,7 @@ export default function ChromeShell({ children }) {
 			"/sellingagent",
 			"/dashboard",
 			"/cart",
+			"/glass",
 			"/payment-link",
 			"/about",
 			"/contact",

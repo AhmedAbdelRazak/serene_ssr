@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import styled from "styled-components";
 import SlickBaseStyles from "../../components/SlickBaseStyles";
-import { getHomeHeroImage } from "@/lib/storefront-media";
+import { getHomeHeroImage, isGlassHero } from "@/lib/storefront-media";
 
 const HERO_IMAGE_WIDTH = 1920;
 const HERO_IMAGE_HEIGHT = 997;
@@ -146,7 +146,31 @@ const Hero = ({ websiteSetup }) => {
 		} = banner;
 
 		const isFirstSlide = idx === 0;
-		const image = getHomeHeroImage(banner);
+		const image = getHomeHeroImage(banners[idx], idx);
+
+		if (isGlassHero(banners[idx], idx)) {
+			return (
+				<GlassSlide key={idx} data-glass-hero>
+					<img
+						{...image}
+						alt='Amber vase with a rippled gray rim beside a mint and amber glass bowl'
+						loading='eager'
+						fetchPriority='high'
+						decoding='async'
+						width={1774}
+						height={887}
+					/>
+					<GlassCopy>
+						<h2>Glass for <span>your home</span></h2>
+						<p>Find a vase or bowl that catches the light.</p>
+						<div>
+							<a href='/glass'>Shop glass</a>
+							{buttonTitle && pageRedirectURL && <a href={pageRedirectURL}>{buttonTitle}</a>}
+						</div>
+					</GlassCopy>
+				</GlassSlide>
+			);
+		}
 
 		return (
 			<Slide key={idx}>
@@ -165,14 +189,11 @@ const Hero = ({ websiteSetup }) => {
 				<BannerContent>
 					{title && <h2>{title}</h2>}
 					{subTitle && <p>{subTitle}</p>}
-					{isFirstSlide && (
-						<a href='/glass' className='banner-btn'>Shop glass</a>
-					)}
 					{buttonTitle && (
 						<a
 							href={pageRedirectURL || "#"}
-							style={isFirstSlide ? undefined : { backgroundColor: btnBackgroundColor || "#000" }}
-							className={isFirstSlide ? "offers-link" : "banner-btn"}
+							style={{ backgroundColor: btnBackgroundColor || "#000" }}
+							className='banner-btn'
 						>
 							{buttonTitle}
 						</a>
@@ -183,7 +204,7 @@ const Hero = ({ websiteSetup }) => {
 	};
 
 	return (
-		<HeroSection>
+		<HeroSection $glass={isGlassHero(banners[0])}>
 			<SlickBaseStyles />
 			<SliderContainer>
 				{bannerItems.length > 1 && carouselEnabled ? (
@@ -214,6 +235,10 @@ const HeroSection = styled.section`
 
 	@media (max-width: 768px) {
 		margin-top: 8px;
+	}
+
+	@media (max-width: 639px) {
+		${({ $glass }) => $glass && "--serene-hero-height: calc(154px + min(88vw, 420px));"}
 	}
 `;
 
@@ -325,12 +350,112 @@ const SliderContainer = styled.div`
 			font-size: 16px;
 		}
 	}
+
+	@media (max-width: 639px) {
+		.slick-slider:has(.slick-active [data-glass-hero]) :is(.slick-prev, .slick-next) {
+			top: auto;
+			bottom: 6px;
+			transform: none;
+		}
+	}
 `;
 
 const Slide = styled.div`
 	position: relative;
 	width: 100%;
 	height: var(--serene-hero-height);
+`;
+
+const GlassSlide = styled(Slide)`
+	overflow: hidden;
+	background: #f8efdf;
+
+	img {
+		display: block;
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	@media (max-width: 639px) {
+		img {
+			position: absolute;
+			bottom: 0;
+			height: calc(100% - 154px);
+			object-position: right center;
+			mask-image: linear-gradient(transparent, black 12%);
+		}
+	}
+
+	@media (max-width: 480px) {
+		img { object-position: 95% center; }
+	}
+`;
+
+const GlassCopy = styled.div`
+	position: absolute;
+	left: 10%;
+	top: 47%;
+	transform: translateY(-50%);
+	width: 38%;
+	color: #153c30;
+
+	h2 {
+		margin: 0;
+		font: 500 clamp(38px, 6.3vw, 96px)/1 Georgia, serif;
+		letter-spacing: -.045em;
+		color: inherit;
+	}
+	h2 span { display: block; }
+
+	p {
+		margin: clamp(12px, 1.6vw, 24px) 0;
+		font-size: clamp(.9rem, 1.45vw, 1.3rem);
+		line-height: 1.45;
+		text-wrap: balance;
+	}
+
+	div {
+		display: flex;
+		align-items: center;
+		gap: clamp(12px, 1.7vw, 25px);
+	}
+
+	a {
+		display: inline-flex;
+		align-items: center;
+		min-height: 44px;
+		font-size: clamp(.8rem, 1.2vw, 1rem);
+		font-weight: 600;
+		color: inherit;
+		text-decoration: underline;
+		text-underline-offset: 4px;
+	}
+
+	a:first-child {
+		background: #194935;
+		color: #fffaf0;
+		padding: clamp(12px, 1.1vw, 17px) clamp(14px, 2.25vw, 34px);
+		border-radius: 999px;
+		text-decoration: none;
+		font-weight: 700;
+	}
+
+	a:hover { text-decoration-thickness: 2px; }
+	a:first-child:hover { background: #102f24; }
+	a:focus-visible { outline: 2px solid #153c30; outline-offset: 3px; }
+
+	@media (max-width: 639px) {
+		inset: 18px 10px auto;
+		transform: none;
+		width: auto;
+		text-align: center;
+		h2 { font-size: clamp(28px, 8.8vw, 42px); }
+		h2 span { display: inline; }
+		p { margin: 8px auto 10px; font-size: .88rem; line-height: 1.35; }
+		div { justify-content: center; gap: 18px; }
+		a:first-child { padding: 12px 18px; }
+	}
 `;
 
 /**
@@ -377,16 +502,6 @@ const BannerContent = styled.div`
 		margin-bottom: 1rem;
 	}
 
-	.offers-link {
-		display: inline-block;
-		padding: 12px;
-		font-weight: 600;
-		font-size: .94rem;
-		color: var(--serene-ink);
-		text-decoration: underline;
-		text-underline-offset: 4px;
-	}
-
 	.banner-btn {
 		display: inline-block;
 		color: var(--serene-on-dark);
@@ -431,7 +546,7 @@ const BannerContent = styled.div`
 		p {
 			font-size: 0.9rem;
 		}
-		.banner-btn, .offers-link {
+		.banner-btn {
 			font-size: .85rem;
 			padding: 11px 8px;
 		}

@@ -89,3 +89,23 @@
 .dialog input {
 	accent-color: var(--serene-focus);
 }
+
+@media (max-width: 600px) {
+	.banner {
+		font-size: .84rem;
+		padding: 12px;
+		max-height: 60dvh;
+		overflow: auto;
+	}
+	.banner .actions {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		gap: 5px;
+		width: 100%;
+	}
+	.banner .actions button {
+		font-size: .8rem;
+		line-height: 1.2;
+		padding: 5px;
+	}
+}

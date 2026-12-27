@@ -48,7 +48,7 @@ export default function TrackingPreferences() {
 				<aside className={styles.banner} aria-label='Cookie choices'>
 					<div>
 						<strong>Cookie choices</strong>
-						<p>We use essential cookies to run the shop. You can choose to allow analytics or marketing cookies. <Link href='/cookie-policy'>Cookie policy</Link></p>
+						<p>Essential cookies run the shop. Analytics and marketing are optional. <Link href='/cookie-policy'>Cookie policy</Link></p>
 					</div>
 					<div className={styles.actions}>
 						<button type='button' onClick={() => save({})}>Essential only</button>
