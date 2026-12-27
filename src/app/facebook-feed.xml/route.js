@@ -5,6 +5,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request) {
 	const response = await getGoogleMerchantFeed(request);
+	if (!response.ok) return response;
 	const xml = await response.text();
 	const facebookXml = xml
 		.replace(/\sxmlns:g="[^"]+"/, "")

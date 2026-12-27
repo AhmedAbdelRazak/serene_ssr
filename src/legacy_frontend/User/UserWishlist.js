@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 import { getColors, readSingleUserHistory } from "../apiCore";
 import { isAuthenticated } from "../auth";
 import ProductCard from "./ProductCard"; // Adjust the path as necessary
-import ReactGA from "react-ga4";
 
 const UserWishlist = () => {
 	const [allColors, setAllColors] = useState([]);
@@ -36,11 +35,6 @@ const UserWishlist = () => {
 		fetchUserWishlist();
 		fetchAllColors();
 		// eslint-disable-next-line
-	}, []);
-
-	useEffect(() => {
-		ReactGA.initialize(process.env.REACT_APP_GOOGLE_ANALYTICS_MEASUREMENTID);
-		ReactGA.send(window.location.pathname + window.location.search);
 	}, []);
 
 	return (

@@ -31,7 +31,7 @@ const Z2StepOne = ({
 					<Input
 						type='text'
 						name='name'
-						placeholder='Full Name (First & Last Names'
+						placeholder='First and last name'
 						value={customerDetails.name}
 						onChange={handleCustomerDetailChange}
 						className={errors.name ? "error" : ""}
@@ -76,6 +76,9 @@ const Z2StepOne = ({
 								<span>Checkout as a Guest</span>
 							</label>
 						</AccountTypeWrapper>
+					)}
+					{!isUserAuthenticated && accountType === "guest" && (
+						<p>You won’t need to choose a password. We’ll create or sign you into an account so you can view your order.</p>
 					)}
 
 					{accountType === "create" && (

@@ -6,11 +6,7 @@ import { Link } from "react-router-dom";
 import { getColors } from "../apiCore";
 import { toast, ToastContainer } from "react-toastify";
 import "react-toastify/dist/ReactToastify.css";
-import ReactGA from "react-ga4";
-import ReactPixel from "react-facebook-pixel";
 import { Modal } from "antd";
-import axios from "axios";
-import { isAuthenticated } from "../auth";
 
 /* Keyframe animations */
 const fadeIn = keyframes`
@@ -35,7 +31,7 @@ const fadeOut = keyframes`
   }
 `;
 
-const SidebarCart = ({ from }) => {
+const SidebarCart = ({ wide = false }) => {
 	const {
 		closeSidebar2,
 		isSidebarOpen2,
@@ -278,7 +274,7 @@ const SidebarCart = ({ from }) => {
 			{/* Overlay behind cart sidebar */}
 			{isSidebarOpen2 && <Overlay onClick={() => closeSidebar2()} />}
 
-			<CartWrapper $isOpen={isSidebarOpen2} $fromPage={from === "NavbarBottom"}>
+			<CartWrapper $isOpen={isSidebarOpen2} $wide={wide}>
 				<CloseIcon onClick={() => closeSidebar2()} />
 
 				<CartContent>
@@ -599,53 +595,6 @@ const SidebarCart = ({ from }) => {
 								to='/cart'
 								onClick={() => {
 									if (isStockAvailable) {
-										ReactGA.event({
-											category: "Continue To Checkout",
-											action: "User Clicked Continue To Checkout From Cart",
-										});
-
-										const eventId = `initiateCheckout-${Date.now()}`;
-
-										ReactPixel.track(
-											"InitiateCheckout",
-											{
-												content_ids: cart.map((item) => item.id),
-												contents: cart.map((item) => ({
-													id: item.id,
-													quantity: item.amount,
-													item_price: item.priceAfterDiscount,
-												})),
-												value: Number(total_amount).toFixed(2),
-												currency: "USD",
-												content_type: "product",
-											},
-											{
-												eventID: eventId,
-											}
-										);
-
-										axios
-											.post(
-												`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`,
-												{
-													eventName: "InitiateCheckout",
-													eventId,
-													email: isAuthenticated()?.user?.email || null,
-													phone: isAuthenticated()?.user?.phone || null,
-													currency: "USD",
-													value: Number(total_amount).toFixed(2),
-													contentIds: cart.map((item) => item.id),
-													userAgent: window.navigator.userAgent,
-													// Omit clientIpAddress to let the server pick up req.ip
-												}
-											)
-											.catch((err) => {
-												console.error(
-													"Server-side InitiateCheckout event error:",
-													err
-												);
-											});
-
 										window.scrollTo({ top: 0, behavior: "smooth" });
 										closeSidebar2();
 									} else {
@@ -710,7 +659,7 @@ const Overlay = styled.div`
 	left: 0;
 	right: 0;
 	bottom: 0;
-	background-color: rgba(0, 0, 0, 0.5);
+	background-color: rgba(16, 43, 37, 0.47);
 	z-index: 5;
 	animation: ${fadeIn} 0.3s ease-in-out;
 `;
@@ -719,9 +668,13 @@ const CartWrapper = styled.div`
 	position: fixed;
 	top: 0;
 	right: 0;
-	width: ${(props) => (props.$fromPage ? "400px" : "300px")};
+	width: ${(props) => (props.$wide ? "400px" : "300px")};
+	max-width: 100vw;
 	height: 100vh;
-	background: var(--background-light);
+	height: 100dvh;
+	background: var(--serene-card);
+	border-inline-start: 1px solid var(--serene-border);
+	box-shadow: -12px 0 32px rgba(16, 43, 37, 0.18);
 	padding: 20px;
 	transform: translateX(${(props) => (props.$isOpen ? "0" : "100%")});
 	transition: transform 0.3s ease;
@@ -738,6 +691,10 @@ const CartWrapper = styled.div`
 					${fadeOut} 0.3s ease forwards
 				`};
 	overflow-y: auto;
+
+	@media (max-width: 768px) {
+		width: 300px;
+	}
 `;
 
 const CloseIcon = styled(FaTimes)`
@@ -927,17 +884,23 @@ const ButtonsWrapper = styled.div`
 const CheckoutButton = styled(Link)`
 	margin-top: 10px;
 	padding: 10px 40px;
-	background: var(--primary-color-dark);
-	color: var(--neutral-light);
-	border: none;
+	background: var(--serene-emphasis);
+	color: var(--serene-on-dark);
+	border: 1px solid var(--serene-focus);
 	font-size: 14px;
 	transition: var(--main-transition);
-	border-radius: 5px;
+	border-radius: 0.6rem;
 	cursor: pointer;
 	text-align: center;
 
 	&:hover {
 		background: var(--primary-color-darker);
+		color: var(--serene-on-dark);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 3px;
 	}
 `;
 

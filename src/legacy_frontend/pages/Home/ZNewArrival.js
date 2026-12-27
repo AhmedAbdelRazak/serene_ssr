@@ -1,3 +1,4 @@
+import { trackCommerceItemSelection, useCommerceItemList } from "@/lib/commerce-views";
 import React, { useMemo, useCallback, useState } from "react";
 import styled from "styled-components";
 import Slider from "react-slick";
@@ -5,46 +6,12 @@ import { ShoppingCartOutlined } from "@ant-design/icons";
 import { useCartContext } from "../../cart_context";
 import { readProduct, gettingSpecificProducts } from "../../apiCore";
 import { useHistory } from "react-router-dom";
-import { isAuthenticated } from "../../auth";
 import SlickBaseStyles from "../../components/SlickBaseStyles";
 import OptimizedImage from "../../components/OptimizedImage";
 import { resolveImageSources } from "../../utils/image";
 
-const emitGaEvent = (payload = {}) => {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-};
-
-const emitFbTrack = (eventName, payload = {}, options = {}) => {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-};
-
-const postFacebookConversion = async (payload = {}) => {
-	try {
-		await fetch(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-};
-
 const ZNewArrival = ({ newArrivalProducts }) => {
 	const { openSidebar2, addToCart } = useCartContext();
-	const auth = isAuthenticated() || {};
-	const user = auth.user || null;
 	const history = useHistory();
 
 	// -----------------------------
@@ -52,6 +19,7 @@ const ZNewArrival = ({ newArrivalProducts }) => {
 	// -----------------------------
 	// Start with the initial 5 from context
 	const [arrivalList, setArrivalList] = useState(newArrivalProducts || []);
+	const commerceListRef = useCommerceItemList(arrivalList, "new_arrivals", "New Arrivals");
 	// Keep track of how many we have already loaded
 	const [skip, setSkip] = useState(arrivalList.length);
 	// Simple loading flag to prevent multiple fetches at once
@@ -166,44 +134,6 @@ const ZNewArrival = ({ newArrivalProducts }) => {
 				return;
 			}
 
-			const eventId = `addToCart-newArrivals-${product._id}-${Date.now()}`;
-
-			void emitGaEvent({
-				category: "Add To The Cart New Arrivals",
-				action: "User Added New Arrival Product To The Cart",
-				label: `User added ${product.productName} to the cart from New Arrivals`,
-			});
-
-			void emitFbTrack(
-				"AddToCart",
-				{
-					content_name: product.productName,
-					content_ids: [product._id],
-					content_type: "product",
-					currency: "USD",
-					value: product.priceAfterDiscount || product.price,
-					contents: [{ id: product._id, quantity: 1 }],
-				},
-				{
-					eventID: eventId,
-				}
-			);
-
-			try {
-				await postFacebookConversion({
-					eventName: "AddToCart",
-					eventId,
-					email: user?.email || "Unknown",
-					phone: user?.phone || "Unknown",
-					currency: "USD",
-					value: product.priceAfterDiscount || product.price,
-					contentIds: [product._id],
-					userAgent: window.navigator.userAgent,
-				});
-			} catch (err) {
-				console.error("Server-side AddToCart error (ZNewArrival)", err);
-			}
-
 			try {
 				const data3 = await readProduct(product._id);
 				if (data3 && !data3.error) {
@@ -218,51 +148,20 @@ const ZNewArrival = ({ newArrivalProducts }) => {
 		[history, openSidebar2, addToCart]
 	);
 
-	const navigateToProduct = useCallback(
-		(product) => {
-			if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
-				history.push(`/custom-gifts/${product._id}`);
-				return;
-			}
-			void emitGaEvent({
-				category: "New Arrival Product Clicked",
-				action: "New Arrival Product Clicked",
-				label: `User Navigated to ${product.productName} single page`,
-			});
-
-			const eventId = `Lead-newArrivals-${product._id}-${Date.now()}`;
-
-			void emitFbTrack("Lead", {
-				content_name: `User Navigated to ${product.productName} single page`,
-				click_type: "New Arrival Product Clicked",
-				// You can add more parameters if you want
-				// e.g. currency: "USD", value: 0
-			});
-
-			postFacebookConversion({
-				eventName: "Lead",
-				eventId,
-				email: user?.email || "Unknown",
-				phone: user?.phone || "Unknown",
-				currency: "USD",
-				value: 0,
-				contentIds: [product._id],
-				userAgent: window.navigator.userAgent,
-			}).catch(() => {});
-
-			history.push(
-				`/single-product/${product.slug}/${product.category.categorySlug}/${product._id}`
-			);
-		},
-		// eslint-disable-next-line
-		[history]
-	);
+	const navigateToProduct = useCallback((product, index) => {
+		trackCommerceItemSelection(product, "new_arrivals", "New Arrivals", { index });
+		if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
+			history.push("/custom-gifts/" + product._id);
+			return;
+		}
+		history.push("/single-product/" + product.slug + "/" + product.category.categorySlug + "/" + product._id);
+	}, [history]);
 
 	// -----------------------------
 	// 4) Render
 	// -----------------------------
 	return (
-		<Container>
+		<Container ref={commerceListRef}>
 			<SlickBaseStyles />
 			<ZNewArrivalWrapper>
 				<h2>New Arrivals</h2>
@@ -297,7 +196,7 @@ const ZNewArrival = ({ newArrivalProducts }) => {
 
 						return (
 							<div key={i} className='slide'>
-								<ProductCard onClick={() => navigateToProduct(product)}>
+								<ProductCard onClick={() => navigateToProduct(product, i)}>
 									<ImageContainer>
 											{isPOD && <PodBadge>Custom Design 💖</PodBadge>}
 
@@ -350,7 +249,7 @@ export default ZNewArrival;
 /* ==== STYLES (unchanged) ==== */
 
 const Container = styled.div`
-	background: var(--background-light);
+	background: var(--serene-surface);
 	padding: 10px;
 	border-radius: 5px;
 	margin-top: 50px;
@@ -409,7 +308,7 @@ const ProductCard = styled.article`
 	text-transform: capitalize;
 	max-height: 400px;
 	min-height: 400px;
-	background: #fff;
+	background: var(--serene-card);
 	display: flex;
 	flex-direction: column;
 	cursor: pointer;

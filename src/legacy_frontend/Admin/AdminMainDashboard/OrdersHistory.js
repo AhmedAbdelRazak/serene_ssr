@@ -1,22 +1,10 @@
-/* eslint-disable react-hooks/exhaustive-deps */
-import React, { useCallback, useEffect, useState } from "react";
-import {
-	DatePicker,
-	Table,
-	Button,
-	Input,
-	Modal,
-	Card,
-	Row,
-	Col,
-	Tooltip,
-} from "antd";
+import React, { useState } from "react";
+import { Alert, Button, Table, Card, Row, Col, Modal, DatePicker, Input, Tooltip } from "antd";
+import { paymentLabel } from "../adminOrders.mjs";
+import useAdminOrders from "./useAdminOrders";
 import styled from "styled-components";
 import CountUp from "react-countup";
 import dayjs from "dayjs";
-
-import { getListOfOrdersAggregated, getSearchOrder } from "../apiAdmin";
-import { isAuthenticated } from "../../auth";
 
 import { SearchOutlined, EyeOutlined } from "@ant-design/icons";
 
@@ -25,29 +13,28 @@ const { Search } = Input;
 
 /* ───────────────────────────────────────────────────────── */
 
-const OrdersHistory = ({ showModal }) => {
-	/* --------------------- state --------------------- */
-	const [data, setData] = useState([]);
-	const [totalOrders, setTotalOrders] = useState(0);
-	const [totalQuantity, setTotalQuantity] = useState(0);
-	const [totalAmount, setTotalAmount] = useState(0);
-
-	const [startDate, setStartDate] = useState(dayjs().subtract(3, "months"));
-	const [endDate, setEndDate] = useState(dayjs());
-
-	const [loading, setLoading] = useState(false);
+const OrdersHistory = ({ showModal, revision }) => {
 	const [expandedRowKeys, setExpandedRowKeys] = useState([]);
 	const [modalImage, setModalImage] = useState(null);
-
-	const [pagination, setPagination] = useState({
-		current: 1,
-		pageSize: 30,
-		total: 0,
+	const [startDate, setStartDate] = useState(dayjs().subtract(3, "months"));
+	const [endDate, setEndDate] = useState(dayjs());
+	const [search, setSearch] = useState("");
+	const resetRange = (range) => {
+		setStartDate(range ? range[0] : dayjs().subtract(3, "months"));
+		setEndDate(range ? range[1] : dayjs());
+		setSearch("");
+		handleSearch("");
+	};
+	const {
+		data, totalOrders, totalQuantity, totalAmount, loading, error, refresh,
+		pagination, handleTableChange, handleSearch, query,
+	} = useAdminOrders({
+		status: "all",
+		revision,
+		start: startDate.format("YYYY-MM-DD"),
+		end: endDate.format("YYYY-MM-DD"),
 	});
 
-	const { user, token } = isAuthenticated();
-
-	/* --------------------- helpers --------------------- */
 	const getDisplayImage = (product) => {
 		if (product.image?.length) return product.image;
 
@@ -61,94 +48,10 @@ const OrdersHistory = ({ showModal }) => {
 		return "https://via.placeholder.com/50";
 	};
 
-	/* --------------------- data fetch ------------------ */
-	const fetchOrders = useCallback(
-		async (page = 1, pageSize = 50, start = startDate, end = endDate) => {
-			setLoading(true);
-
-			try {
-				const response = await getListOfOrdersAggregated(
-					token,
-					page,
-					pageSize,
-					start.format("YYYY-MM-DD"),
-					end.format("YYYY-MM-DD"),
-					"all", // status
-					user?._id || "all"
-				);
-
-				if (response) {
-					setData(response.orders);
-
-					setTotalOrders(response.totalRecords || 0);
-					setTotalQuantity(
-						(response.orders || []).reduce((acc, o) => acc + o.totalOrderQty, 0)
-					);
-					setTotalAmount(
-						(response.orders || []).reduce(
-							(acc, o) => acc + o.totalAmountAfterDiscount,
-							0
-						)
-					);
-
-					setPagination({
-						current: page,
-						pageSize,
-						total: response.totalRecords || 0,
-					});
-				}
-			} catch (err) {
-				console.error("Error fetching orders:", err);
-			} finally {
-				setLoading(false);
-			}
-		},
-		[token, user?._id, startDate, endDate]
-	);
-
-	/* --------------------- search ---------------------- */
-	const handleSearch = async (value) => {
-		if (!value) {
-			fetchOrders(1, pagination.pageSize, startDate, endDate);
-			return;
-		}
-
-		setLoading(true);
-		try {
-			const res = await getSearchOrder(token, value, user._id);
-
-			if (res?.length) {
-				setData(res);
-				setTotalOrders(res.length);
-				setTotalQuantity(res.reduce((acc, o) => acc + o.totalOrderQty, 0));
-				setTotalAmount(
-					res.reduce((acc, o) => acc + o.totalAmountAfterDiscount, 0)
-				);
-				setPagination((p) => ({ ...p, total: res.length, current: 1 }));
-			} else {
-				setData([]);
-				setTotalOrders(0);
-				setTotalQuantity(0);
-				setTotalAmount(0);
-				setPagination((p) => ({ ...p, total: 0, current: 1 }));
-			}
-		} catch (err) {
-			console.error("Error searching orders:", err);
-		} finally {
-			setLoading(false);
-		}
-	};
-
-	/* --------------------- life‑cycle ------------------ */
-	useEffect(() => {
-		fetchOrders(1, pagination.pageSize, startDate, endDate);
-	}, [startDate, endDate, showModal]); // showModal refreshes list when dialog closes
-
-	/* --------------------- table helpers --------------- */
 	const expandedRowRender = (record) => {
 		const products = [
-			...record.productsNoVariable,
-			...record.chosenProductQtyWithVariables,
+			...(record.productsNoVariable || []),
+			...(record.chosenProductQtyWithVariables || []),
 		];
 
 		return (
@@ -279,7 +182,13 @@ const OrdersHistory = ({ showModal }) => {
 			dataIndex: "status",
 			key: "status",
 			width: 110,
-			render: (t) => t.charAt(0).toUpperCase() + t.slice(1),
+			render: (text) => text || "Unknown",
+		},
+		{
+			title: "Payment",
+			key: "payment",
+			width: 115,
+			render: (_, order) => paymentLabel(order),
 		},
 		{
 			title: "Invoice #",
@@ -312,6 +221,7 @@ const OrdersHistory = ({ showModal }) => {
 		{
 			title: "Order Details",
 			key: "details",
+			fixed: "right",
 			width: 120,
 			render: (_, rec) => (
 				<Tooltip title='Show Full Details'>
@@ -326,10 +236,6 @@ const OrdersHistory = ({ showModal }) => {
 	/* --------------------- handlers -------------------- */
 	const handleExpand = (expanded, record) => {
 		setExpandedRowKeys(expanded ? [record._id] : []);
-	};
-
-	const handleTableChange = (pag /*, filters, sorter */) => {
-		fetchOrders(pag.current, pag.pageSize, startDate, endDate);
 	};
 
 	/* --------------------- render ---------------------- */
@@ -383,21 +289,12 @@ const OrdersHistory = ({ showModal }) => {
 			{/* date range & quick‑select */}
 			<div className='my-3 mx-auto text-center'>
 				<RangePicker
-					className='w-25'
 					value={[startDate, endDate]}
-					onChange={(d) => {
-						setStartDate(d ? d[0] : dayjs().subtract(3, "months"));
-						setEndDate(d ? d[1] : dayjs());
-					}}
-					style={{ marginBottom: 10, marginRight: 10 }}
+					onChange={resetRange}
+					style={{ width: "min(100%, 300px)", marginBottom: 10, marginRight: 10 }}
 				/>
 
-				<Button
-					onClick={() => {
-						setStartDate(dayjs().subtract(3, "months"));
-						setEndDate(dayjs());
-					}}
-				>
+				<Button onClick={() => resetRange(null)}>
 					Select Last 3 Months
 				</Button>
 			</div>
@@ -405,14 +302,22 @@ const OrdersHistory = ({ showModal }) => {
 			{/* search */}
 			<div className='my-3 mx-auto text-center'>
 				<Search
-					placeholder='Search Orders'
+					placeholder='Search all orders'
+					allowClear
+					value={search}
+					onChange={(event) => setSearch(event.target.value)}
 					onSearch={handleSearch}
 					enterButton={<SearchOutlined />}
-					style={{ width: "25%" }}
+					style={{ width: "min(100%, 360px)" }}
 				/>
 			</div>
 
-			{/* table */}
+			{query && <p>Showing search results across all dates.</p>}
+			{error && (
+				<Alert type='error' showIcon message={error}
+					action={<a href='/signin'>Sign in</a>} />
+			)}
+			<Button onClick={refresh} loading={loading}>Refresh orders</Button>
 			<Table
 				columns={columns}
 				dataSource={data}

@@ -1,5 +1,4 @@
 import LegacyFrontendAppEntry from "@/components/legacy/LegacyFrontendAppEntry";
-import SeoCrawlSupport from "@/components/seo/SeoCrawlSupport";
 import { createMetadata } from "@/lib/seo";
 
 export const metadata = createMetadata({
@@ -10,20 +9,5 @@ export const metadata = createMetadata({
 });
 
 export default function SignInPage() {
-	return (
-		<>
-			<LegacyFrontendAppEntry />
-			<SeoCrawlSupport
-				title='Sign In to Serene Jannat'
-				description='Access your Serene Jannat account to manage orders, review saved details, and continue shopping for handcrafted products and personalized gifts.'
-				links={[
-					{ href: "/", label: "Home" },
-					{ href: "/signup", label: "Create an account" },
-					{ href: "/our-products", label: "Browse products" },
-					{ href: "/contact", label: "Contact support" },
-				]}
-				compact
-			/>
-		</>
-	);
+	return <LegacyFrontendAppEntry />;
 }

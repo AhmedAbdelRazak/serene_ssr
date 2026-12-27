@@ -40,7 +40,7 @@ const ChatIconWrapper = styled.div`
 
   @media (max-width: 750px) {
     right: 12px;
-    bottom: 12px;
+    bottom: ${({ $abovePurchaseBar }) => $abovePurchaseBar ? "calc(84px + env(safe-area-inset-bottom))" : "12px"};
   }
 `;
 
@@ -162,7 +162,7 @@ const ChatButtonBox = styled.div`
 
 /* --------------------------------- Component --------------------------------- */
 
-const ChatIcon = () => {
+const ChatIcon = ({ abovePurchaseBar = false }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [unseenCount, setUnseenCount] = useState(0);
   const [hasInteracted, setHasInteracted] = useState(false);
@@ -329,7 +329,7 @@ const ChatIcon = () => {
   }, [handleUserInteraction]);
 
   return (
-    <ChatIconWrapper>
+    <ChatIconWrapper $abovePurchaseBar={abovePurchaseBar}>
       {/* Only the button toggles the chat window, so clicks in ChatWindow won't close it */}
       <ChatButtonBox $isOpen={isOpen} onClick={toggleChatWindow}>
         <div className="icon-holder">

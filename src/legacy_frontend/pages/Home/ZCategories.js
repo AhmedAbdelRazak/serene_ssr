@@ -1,95 +1,20 @@
-import React, { useCallback } from "react";
+import React from "react";
 import styled from "styled-components";
-import { isAuthenticated } from "../../auth";
-import {
-	buildCloudinarySrcSet,
-	getCloudinaryOptimizedUrl,
-	resolveImageUrl,
-} from "../../utils/image";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
+import OptimizedImage from "../../components/OptimizedImage";
+import { resolveImageSources } from "../../utils/image";
 
 const CATEGORY_IMAGE_WIDTHS = [240, 320, 420, 520, 640];
 const CATEGORY_IMAGE_SIZES = `(max-width: 480px) 45vw,
 	(max-width: 768px) 45vw,
 	(max-width: 1024px) 30vw,
 	18vw`;
-
-function trackAnalyticsEvent(payload = {}) {
-	if (typeof window === "undefined") return;
-	const gtag = window.gtag;
-	if (typeof gtag !== "function") return;
-	gtag("event", payload?.action || "category_click", {
-		event_category: payload?.category || "Category Clicked Home Page",
-		event_label: payload?.label || "",
-	});
-}
-
-function trackFacebookLead(payload = {}) {
-	if (typeof window === "undefined") return;
-	const fbq = window.fbq;
-	if (typeof fbq !== "function") return;
-	fbq(
-		"track",
-		"Lead",
-		{
-			content_name: payload?.contentName || "",
-			click_type: "Category Clicked",
-		},
-		{
-			eventID: payload?.eventId || undefined,
-		}
-	);
-}
-
-async function sendConversionLead(payload = {}) {
-	if (typeof window === "undefined") return;
-	try {
-		await fetch("/api/track/conversion", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {
-		// Tracking should never block navigation.
-	}
-}
+const PREVIOUS_HOME_DECOR_PHOTO =
+	"https://res.cloudinary.com/infiniteapps/image/upload/v1745968671/serene_janat/1745968670718.jpg";
+const CURRENT_HOME_DECOR_PHOTO =
+	"/assets/cloudinary-migrated/janat_ecommerce/455f1170ac9f16902a2e1f144c463435.jpg";
 
 const ZCategories = ({ allCategories }) => {
-	const auth = isAuthenticated() || {};
-	const user = auth.user || null;
-	// Memoize the click handler
-	const handleCategoryClick = useCallback(
-		(categoryName) => {
-			trackAnalyticsEvent({
-				category: "Category Clicked Home Page",
-				action: "User Clicked On Category In Home Page",
-				label: `User Clicked on ${categoryName} In The Home Page`,
-			});
-
-			const eventId = `lead-category-${Date.now()}`;
-
-			trackFacebookLead({
-				contentName: `User Clicked on ${categoryName} In The Home Page`,
-				eventId,
-			});
-
-			sendConversionLead({
-					eventName: "Lead",
-					eventId,
-					email: user?.email || "Unknown", // if you have a user object
-					phone: user?.phone || "Unknown", // likewise
-					currency: "USD", // not essential for "Lead," but you can pass
-					value: 0,
-					contentIds: [`cat-${categoryName}`], // or any ID you want
-					userAgent:
-						typeof window !== "undefined"
-							? window.navigator.userAgent
-							: undefined,
-				});
-		},
-		[user]
-	);
-
 	return (
 		<Container>
 			<ZCategoriesWrapper>
@@ -111,73 +36,28 @@ const ZCategories = ({ allCategories }) => {
 						return serialized ? `/our-products?${serialized}` : "/our-products";
 					})();
 
-					// If there's a thumbnail, generate multiple Cloudinary URLs
-					let imageUrl = "";
-					let webpUrl = "";
-					if (category.thumbnail && category.thumbnail.length > 0) {
-						const originalUrl = resolveImageUrl(category.thumbnail[0], {
-							preferCloudinary: true,
-						});
-
-						if (originalUrl) {
-							const hasCloudinarySource =
-								originalUrl.includes("res.cloudinary.com");
-							// Base (JPEG/PNG/etc.) - tuned smaller to reduce homepage payload
-							const fallbackJpg = getCloudinaryOptimizedUrl(originalUrl, {
-								width: 320,
-								quality: "auto:eco",
-							});
-							imageUrl = {
-								fallback: fallbackJpg,
-								srcset: hasCloudinarySource
-									? buildCloudinarySrcSet(originalUrl, CATEGORY_IMAGE_WIDTHS, {
-											quality: "auto:eco",
-										})
-									: "",
-							};
-
-							webpUrl = {
-								srcset: hasCloudinarySource
-									? buildCloudinarySrcSet(originalUrl, CATEGORY_IMAGE_WIDTHS, {
-											format: "webp",
-											quality: "auto:eco",
-										})
-									: "",
-							};
-						}
-					}
+					const { primary, fallback } = resolveImageSources(category.thumbnail?.[0]);
+					const imageUrl = primary === PREVIOUS_HOME_DECOR_PHOTO
+						? CURRENT_HOME_DECOR_PHOTO
+						: primary;
 
 					return (
 						<CategoryCard
 							key={category.categorySlug}
-							onClick={() => handleCategoryClick(category.categoryName)}
+							onClick={() => void trackCommerceEvent({ name: "select_category", category_name: category.categoryName })}
 						>
 							<a href={linkTarget}>
 								{imageUrl && (
 									<CategoryImageWrapper>
-										{/* 
-                      Use <picture> with multiple <source> tags to serve WebP if supported,
-                      with responsive widths. The fallback <img> is for older browsers.
-                    */}
-										<picture>
-											{webpUrl.srcset ? (
-												<source
-													type='image/webp'
-													srcSet={webpUrl.srcset}
-													sizes={CATEGORY_IMAGE_SIZES}
-												/>
-											) : null}
-
-											<CategoryImage
-												loading='lazy'
-												src={imageUrl.fallback}
-												srcSet={imageUrl.srcset || undefined}
-												sizes={imageUrl.srcset ? CATEGORY_IMAGE_SIZES : undefined}
-												alt={category.categoryName}
-												width={640}
-												height={360}
-											/>
-										</picture>
+										<CategoryImage
+											src={imageUrl}
+											fallbackSrc={imageUrl === primary ? fallback : imageUrl}
+											sizes={CATEGORY_IMAGE_SIZES}
+											widths={CATEGORY_IMAGE_WIDTHS}
+											alt=''
+											width={640}
+											height={360}
+										/>
 									</CategoryImageWrapper>
 								)}
 								<CategoryName>{category.categoryName}</CategoryName>
@@ -192,19 +72,13 @@ const ZCategories = ({ allCategories }) => {
 
 export default React.memo(ZCategories);
 
-/* 
-================ 
-STYLED COMPONENTS 
-================ 
-(Styling remains exactly the same as before)
-*/
-
 const Container = styled.div`
-	background: var(--neutral-light);
-	padding: 10px;
-	border-radius: 5px;
-	margin-top: 50px;
-	margin-bottom: 50px;
+	background: var(--serene-surface);
+	padding: clamp(8px, 2vw, 20px);
+	border: 1px solid var(--serene-border);
+	border-radius: 20px;
+	margin: clamp(16px, 4vw, 44px) auto;
+	width: min(1450px, calc(100% - clamp(16px, 4vw, 52px)));
 	display: flex;
 	justify-content: center;
 	align-items: center;
@@ -227,9 +101,11 @@ const ZCategoriesWrapper = styled.div`
 `;
 
 const CategoryCard = styled.div`
-	border-radius: 10px;
+	border-radius: 14px;
 	overflow: hidden;
-	box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+	background: var(--serene-card);
+	border: 1px solid var(--serene-border);
+	box-shadow: 0 4px 12px rgba(72, 43, 25, 0.09);
 	transition:
 		transform 0.3s ease,
 		box-shadow 0.3s ease;
@@ -237,8 +113,8 @@ const CategoryCard = styled.div`
 	flex: 1 1 18%; /* Adjust the size of the cards */
 
 	&:hover {
-		transform: translateY(-10px);
-		box-shadow: 0 6px 8px rgba(0, 0, 0, 0.15);
+		transform: translateY(-4px);
+		box-shadow: 0 8px 18px rgba(72, 43, 25, 0.14);
 	}
 
 	@media (max-width: 1024px) {
@@ -258,6 +134,10 @@ const CategoryCard = styled.div`
 		width: 100%;
 		height: 100%;
 		text-decoration: none;
+		&:focus-visible {
+			outline: 2px solid var(--serene-focus);
+			outline-offset: -2px;
+		}
 	}
 `;
 
@@ -265,7 +145,6 @@ const CategoryImageWrapper = styled.div`
 	width: 100%;
 	height: 170px;
 	overflow: hidden;
-	border-radius: 10px 10px 0 0;
 	display: block;
 	line-height: 0;
 
@@ -276,7 +155,7 @@ const CategoryImageWrapper = styled.div`
 	}
 `;
 
-const CategoryImage = styled.img`
+const CategoryImage = styled(OptimizedImage)`
 	display: block;
 	width: 100%;
 	height: 100%;
@@ -288,14 +167,14 @@ const CategoryName = styled.h3`
 	text-align: center;
 	margin: 0;
 	padding: 10px 0;
-	color: var(--text-color-dark);
+	color: var(--serene-ink);
 	font-size: 16px;
 	text-transform: capitalize;
 	font-weight: bolder;
 	cursor: pointer;
 
 	&:hover {
-		color: var(--secondary-color);
+		color: var(--serene-focus);
 		text-decoration: underline;
 	}
 

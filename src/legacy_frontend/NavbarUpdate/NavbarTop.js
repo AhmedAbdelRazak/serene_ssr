@@ -15,6 +15,7 @@ import { Link, useHistory } from "react-router-dom";
 import { isAuthenticated, signout } from "../auth";
 import { useCartContext } from "../cart_context";
 import { useLegacyRouteBootstrap } from "../bootstrap/LegacyRouteBootstrapContext";
+import { getStorefrontLogo, STOREFRONT_LOGO } from "@/lib/storefront-media";
 import {
 	buildCloudinarySrcSet,
 	getCloudinaryOptimizedUrl,
@@ -25,16 +26,7 @@ const SidebarCart = lazy(() => import("./SidebarCart"));
 const LOGO_WIDTHS = [220, 320, 441];
 const LOGO_SIZES = "(max-width: 768px) 180px, 348px";
 
-function getSetupLogoUrl(websiteSetup = null, fallback = "/logo192.png") {
-	return (
-		websiteSetup?.sereneJannatLogo?.cloudinary_url ||
-		websiteSetup?.sereneJannatLogo?.cloudinaryUrl ||
-		websiteSetup?.sereneJannatLogo?.url ||
-		fallback
-	);
-}
-
-const NavbarTop = memo(() => {
+const NavbarTop = memo(({ cartDrawerOnDesktop = false }) => {
 	const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 	const [activeLink, setActiveLink] = useState("");
 	const [isMobileViewport, setIsMobileViewport] = useState(false);
@@ -45,7 +37,8 @@ const NavbarTop = memo(() => {
 	const routeBootstrap = useLegacyRouteBootstrap();
 	const navigate = useHistory();
 	const user = authState?.user || null;
-	const bootstrapLogoUrl = getSetupLogoUrl(routeBootstrap?.websiteSetup || null);
+	const logoSetup = websiteSetup?.sereneJannatLogo ? websiteSetup : routeBootstrap?.websiteSetup;
+	const bootstrapLogoUrl = getStorefrontLogo(logoSetup);
 	const [resolvedLogoUrl, setResolvedLogoUrl] = useState(bootstrapLogoUrl);
 
 	// Memoize the first name
@@ -70,7 +63,7 @@ const NavbarTop = memo(() => {
 	}, [navigate]);
 
 	// If we have a Cloudinary logo URL, generate an optimized version + WebP version
-	const originalLogoUrl = resolvedLogoUrl || "/logo192.png";
+	const originalLogoUrl = resolvedLogoUrl || STOREFRONT_LOGO;
 	const hasCloudinaryLogo = originalLogoUrl.includes("res.cloudinary.com");
 	const optimizedLogoUrl = getCloudinaryOptimizedUrl(originalLogoUrl, {
 		width: 320,
@@ -93,18 +86,11 @@ const NavbarTop = memo(() => {
 	}, []);
 
 	useEffect(() => {
-		setResolvedLogoUrl(
-			getSetupLogoUrl(websiteSetup, bootstrapLogoUrl || "/logo192.png")
-		);
-	}, [
-		bootstrapLogoUrl,
-		websiteSetup?.sereneJannatLogo?.cloudinary_url,
-		websiteSetup?.sereneJannatLogo?.cloudinaryUrl,
-		websiteSetup?.sereneJannatLogo?.url,
-	]);
+		setResolvedLogoUrl(bootstrapLogoUrl);
+	}, [bootstrapLogoUrl]);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return undefined;
+		if (typeof window === "undefined" || cartDrawerOnDesktop) return undefined;
 		const mediaQuery = window.matchMedia("(max-width: 768px)");
 		const syncViewport = () => {
 			setIsMobileViewport(mediaQuery.matches);
@@ -122,16 +108,23 @@ const NavbarTop = memo(() => {
 		return () => {
 			mediaQuery.removeListener(syncViewport);
 		};
-	}, []);
+	}, [cartDrawerOnDesktop]);
 
 	return (
 		<>
 			{isSidebarOpen && <Overlay onClick={() => setIsSidebarOpen(false)} />}
 			<MobileTopSpacer />
 
-			<NavbarTopWrapper id='serene-navbar-top'>
+			<NavbarTopWrapper id='serene-navbar-top' aria-label='Account and cart'>
 				{/* Hamburger menu icon (mobile) */}
-				<MenuIcon onClick={() => setIsSidebarOpen(true)} />
+				<MobileNavButton
+					type='button'
+					aria-label='Open menu'
+					aria-expanded={isSidebarOpen}
+					onClick={() => setIsSidebarOpen(true)}
+				>
+					<FaBars aria-hidden='true' />
+				</MobileNavButton>
 
 				<Link to='/' style={{ textDecoration: "none", display: "flex" }}>
 					<picture>
@@ -150,7 +143,7 @@ const NavbarTop = memo(() => {
 							width={441}
 							height={111}
 							decoding='async'
-							fetchPriority='high'
+							onError={() => setResolvedLogoUrl(STOREFRONT_LOGO)}
 						/>
 					</picture>
 				</Link>
@@ -265,7 +258,14 @@ const NavbarTop = memo(() => {
 				</NavLinks>
 
 				{/* Cart icon (mobile) */}
-				<CartIcon onClick={() => openSidebar2()} />
+				<MobileNavButton
+					type='button'
+					aria-label='Open cart'
+					aria-expanded={isSidebarOpen2}
+					onClick={openSidebar2}
+				>
+					<AiOutlineShoppingCart aria-hidden='true' />
+				</MobileNavButton>
 				{total_items > 0 && <Badge>{total_items}</Badge>}
 			</NavbarTopWrapper>
 
@@ -281,9 +281,9 @@ const NavbarTop = memo(() => {
 					/>
 				</Suspense>
 			) : null}
-			{isSidebarOpen2 && isMobileViewport ? (
+			{isSidebarOpen2 && (cartDrawerOnDesktop || isMobileViewport) ? (
 				<Suspense fallback={null}>
-					<SidebarCart from='NavbarTop' />
+					<SidebarCart wide={cartDrawerOnDesktop} />
 				</Suspense>
 			) : null}
 		</>
@@ -292,22 +292,16 @@ const NavbarTop = memo(() => {
 
 export default NavbarTop;
 
-/* ========== Styled Components (unchanged) ========== */
-
 const NavbarTopWrapper = styled.nav`
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
-	padding: 0.5rem 5rem;
-	background-color: var(--neutral-light);
-	box-shadow: var(--box-shadow-light);
+	padding: 0.5rem clamp(1rem, 6vw, 5rem);
+	background: var(--serene-header);
+	border-bottom: 1px solid var(--serene-border);
+	box-shadow: inset 0 1px rgba(255, 255, 255, 0.75);
 	position: relative;
 	z-index: 1200;
-	transition:
-		background-color 220ms ease,
-		box-shadow 220ms ease;
-	will-change: background-color, box-shadow;
-	transform: translateZ(0);
 
 	@media (max-width: 768px) {
 		position: fixed;
@@ -315,27 +309,10 @@ const NavbarTopWrapper = styled.nav`
 		left: 0;
 		right: 0;
 		width: 100%;
-		min-height: 66px;
+		min-height: var(--serene-mobile-header-height);
 		z-index: 1250;
-		background-color: rgba(255, 255, 255, 0.98);
-		backdrop-filter: saturate(140%) blur(8px);
-		-webkit-backdrop-filter: saturate(140%) blur(8px);
-		padding: 0.5rem 0.5rem;
-		.nav-links {
-			display: none;
-		}
-		.logo {
-			flex-grow: 1;
-		}
-	}
-	@media (min-width: 769px) {
-		.menu-icon,
-		.cart-icon {
-			display: none;
-		}
-		.logo {
-			flex-grow: 0;
-		}
+		padding: 0.5rem;
+		box-shadow: 0 4px 16px rgba(26, 64, 47, 0.13);
 	}
 `;
 
@@ -344,33 +321,39 @@ const MobileTopSpacer = styled.div`
 
 	@media (max-width: 768px) {
 		display: block;
-		height: 66px;
+		height: var(--serene-mobile-header-height);
 	}
 `;
 
 const Logo = styled.img`
-	height: 50px;
+	display: block;
+	height: 48px;
 	width: auto;
 	cursor: pointer;
 	object-fit: cover !important;
 `;
 
-const MenuIcon = styled(FaBars)`
-	width: 30px;
-	height: 30px;
+const MobileNavButton = styled.button`
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	padding: 0;
+	border: 1px solid #8fae9d;
+	border-radius: 50%;
+	background: var(--serene-emphasis);
 	cursor: pointer;
-	color: var(--primary-color-dark);
+	color: var(--serene-on-dark);
 
-	@media (min-width: 769px) {
-		display: none;
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 2px;
 	}
-`;
 
-const CartIcon = styled(AiOutlineShoppingCart)`
-	width: 30px;
-	height: 30px;
-	cursor: pointer;
-	color: var(--primary-color-dark);
+	svg {
+		width: 21px;
+		height: 21px;
+	}
 
 	@media (min-width: 769px) {
 		display: none;
@@ -389,12 +372,18 @@ const NavLinks = styled.div`
 `;
 
 const NavLink = styled.a`
-	color: var(--primary-color-dark);
+	color: var(--serene-ink);
 	text-decoration: none;
-	font-size: 16px;
-	font-weight: bolder;
+	font-size: 0.92rem;
+	font-weight: 700;
+	text-underline-offset: 4px;
 	&:hover {
-		color: var(--secondary-color-dark);
+		color: var(--serene-focus);
+		text-decoration: underline;
+	}
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 3px;
 	}
 `;
 
@@ -412,8 +401,8 @@ const Badge = styled.span`
 	position: absolute;
 	top: 0px;
 	right: 0px;
-	background: var(--primary-color-darker);
-	color: var(--neutral-light);
+	background: var(--serene-emphasis);
+	color: var(--serene-on-dark);
 	border-radius: 50%;
 	padding: 1px 6px;
 	font-size: 12px;

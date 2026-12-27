@@ -1,0 +1,43 @@
+{
+	"680a7bc8f0b2fd0437cfdbc8": {
+		"defaultVariant": "80302",
+		"variants": {
+			"80301": "c9c01023dbe7f22251",
+			"80302": "c9c01023dbe7f22251",
+			"80303": "c9c01023dbe7f22251",
+			"93541": "c9c01023dbe7f22251",
+			"93542": "c9c01023dbe7f22251",
+			"104680": "c9c01023dbe7f22251",
+			"104681": "c9c01023dbe7f22251",
+			"104682": "c9c01023dbe7f22251",
+			"104683": "c9c01023dbe7f22251"
+		},
+		"occasions": [
+			"birthday",
+			"anniversary",
+			"wedding",
+			"graduation",
+			"baby-shower",
+			"bridal-shower",
+			"housewarming",
+			"mothers-day",
+			"fathers-day",
+			"valentines-day",
+			"ramadan",
+			"eid",
+			"christmas",
+			"thanksgiving",
+			"retirement",
+			"get-well-soon",
+			"new-baby",
+			"just-because"
+		],
+		"styles": [
+			"signature",
+			"garden",
+			"nocturne"
+		],
+		"defaultGroup": "c9c01023dbe7f22251",
+		"version": "v6"
+	}
+}

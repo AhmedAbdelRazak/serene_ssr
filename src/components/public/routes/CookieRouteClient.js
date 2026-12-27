@@ -5,7 +5,7 @@ import CookiePolicy from "@/legacy_frontend/pages/CookiePolicy";
 
 export default function CookieRouteClient() {
 	return (
-		<PublicPageFrame routePath='/cookie-policy'>
+		<PublicPageFrame routePath='/cookie-policy' staticRoute>
 			<CookiePolicy />
 		</PublicPageFrame>
 	);

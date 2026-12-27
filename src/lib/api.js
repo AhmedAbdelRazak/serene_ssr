@@ -1,5 +1,5 @@
 import { cache } from "react";
-import { API_BASE_URL, SITE_URL } from "./config";
+import { API_BASE_URL, API_ORIGIN, SITE_URL } from "./config";
 
 function toApiPath(path = "") {
 	const safePath = `${path || ""}`;
@@ -34,13 +34,17 @@ function buildApiCandidates(path = "") {
 	const safePath = toApiPath(path);
 	const directUrl = `${API_BASE_URL}${safePath}`;
 	const proxyUrl = buildProxyApiUrl(safePath);
-	const shouldPreferProxy =
-		typeof window === "undefined" &&
-		isLoopbackUrl(directUrl) &&
-		proxyUrl &&
-		!isLoopbackUrl(proxyUrl);
-	const candidates = shouldPreferProxy
-		? [proxyUrl, directUrl]
+	const configuredOrigin = (
+		process.env.API_PROXY_ORIGIN ||
+		process.env.BACKEND_ORIGIN ||
+		API_ORIGIN
+	).trim();
+	const serverOrigin = /^https?:\/\//i.test(configuredOrigin)
+		? configuredOrigin
+		: API_ORIGIN;
+	const serverApiUrl = `${serverOrigin.replace(/\/+$/, "").replace(/\/api$/i, "")}/api${safePath}`;
+	const candidates = typeof window === "undefined"
+		? [serverApiUrl, /^https?:\/\//i.test(directUrl) ? directUrl : "", proxyUrl]
 		: [directUrl, proxyUrl];
 	return Array.from(new Set(candidates.filter(Boolean)));
 }
@@ -201,13 +205,25 @@ export const getColorsCatalog = cache(async ({ revalidate = 1800 } = {}) => {
 	return fetchJson("/colors", { revalidate });
 });
 
+export const getShippingOptions = cache(async ({ revalidate = 300 } = {}) => {
+	return fetchJson("/shipping-options", { revalidate });
+});
+
 export const getAllProductsForSeo = cache(
-	async ({ maxPages = 200, records = 200, revalidate = 1800 } = {}) => {
+	async ({
+		maxPages = 200,
+		records = 200,
+		revalidate = 1800,
+		requireComplete = false,
+	} = {}) => {
 		const safeRecords = Math.max(10, Number(records) || 200);
 		const firstPage = await fetchJson(`/seo/products/1/${safeRecords}`, {
 			revalidate,
 			cacheMode: "no-store",
 		});
+		if (requireComplete && !Array.isArray(firstPage?.products)) {
+			throw new Error("The product catalog response is missing its products array.");
+		}
 		const firstProducts = Array.isArray(firstPage?.products)
 			? firstPage.products
 			: [];
@@ -238,6 +254,12 @@ export const getAllProductsForSeo = cache(
 
 			const settled = await Promise.allSettled(currentBatch);
 			for (const entry of settled) {
+				if (
+					requireComplete &&
+					(entry.status !== "fulfilled" || !Array.isArray(entry.value?.products))
+				) {
+					throw new Error("A product catalog page failed to load.", { cause: entry.reason });
+				}
 				if (entry.status !== "fulfilled") continue;
 				const pageProducts = Array.isArray(entry.value?.products)
 					? entry.value.products

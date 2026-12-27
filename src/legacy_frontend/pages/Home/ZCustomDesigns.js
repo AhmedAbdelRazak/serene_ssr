@@ -1,3 +1,4 @@
+import { trackCommerceItemSelection, useCommerceItemList } from "@/lib/commerce-views";
 ﻿import React, { useMemo, useCallback, useState } from "react";
 import styled from "styled-components";
 import Slider from "react-slick";
@@ -10,24 +11,6 @@ import { resolveImageSources } from "../../utils/image";
 
 const MAX_PRODUCTS = 15;
 
-const emitGaEvent = (payload = {}) => {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-};
-
-const emitFbTrack = (eventName, payload = {}, options = {}) => {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-};
-
 const ZCustomDesigns = ({ customDesignProducts }) => {
 	const history = useHistory();
 
@@ -35,6 +18,7 @@ const ZCustomDesigns = ({ customDesignProducts }) => {
 	// 1) Local state for lazy-load
 	// -----------------------------
 	const [designList, setDesignList] = useState(customDesignProducts || []);
+	const commerceListRef = useCommerceItemList(designList, "custom_designs", "Custom Designs");
 	const [skip, setSkip] = useState(designList.length);
 	const [loadingOne, setLoadingOne] = useState(false);
 	const hasMore = designList.length < MAX_PRODUCTS;
@@ -131,39 +115,20 @@ const ZCustomDesigns = ({ customDesignProducts }) => {
 		return { primary: primary || "", fallback: fallback || primary || "" };
 	}, []);
 
-	const navigateToProduct = useCallback(
-		(product) => {
-			// If it's a POD product, redirect to custom gifts page
-			if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
-				void emitGaEvent({
-					category: "Custom Design Product Clicked",
-					action: "Custom Design Clicked",
-					label: `User Custom Design ${product.productName} single page`,
-				});
-
-				void emitFbTrack("Lead", {
-					content_name: `User Navigated to ${product.productName} single page`,
-					click_type: "Print On Demand Clicked",
-					// You can add more parameters if you want
-					// e.g. currency: "USD", value: 0
-				});
-
-				history.push(`/custom-gifts/${product._id}`);
-				return;
-			}
-
-			history.push(
-				`/single-product/${product.slug}/${product.category.categorySlug}/${product._id}`
-			);
-		},
-		[history]
-	);
+	const navigateToProduct = useCallback((product, index) => {
+		trackCommerceItemSelection(product, "custom_designs", "Custom Designs", { index });
+		if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
+			history.push("/custom-gifts/" + product._id);
+			return;
+		}
+		history.push("/single-product/" + product.slug + "/" + product.category.categorySlug + "/" + product._id);
+	}, [history]);
 
 	// -----------------------------
 	// 4) Render
 	// -----------------------------
 	return (
-		<Container>
+		<Container ref={commerceListRef}>
 			<SlickBaseStyles />
 			<ZCustomDesignsWrapper>
 				<h2>
@@ -221,7 +186,7 @@ const ZCustomDesigns = ({ customDesignProducts }) => {
 
 						return (
 							<div key={i} className='slide'>
-								<ProductCard onClick={() => navigateToProduct(product)}>
+								<ProductCard onClick={() => navigateToProduct(product, i)}>
 									<ImageContainer>
 										{isPOD ? <PodBadge>Custom Design</PodBadge> : null}
 
@@ -273,7 +238,7 @@ export default ZCustomDesigns;
   */
 
 const Container = styled.div`
-	background: var(--background-light);
+	background: var(--serene-surface);
 	padding: 10px;
 	border-radius: 5px;
 	margin-top: 50px;
@@ -356,7 +321,7 @@ const ProductCard = styled.article`
 	text-transform: capitalize;
 	max-height: 400px;
 	min-height: 400px;
-	background: #fff;
+	background: var(--serene-card);
 	display: flex;
 	flex-direction: column;
 	cursor: pointer;

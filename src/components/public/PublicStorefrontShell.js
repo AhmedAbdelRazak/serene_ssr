@@ -4,19 +4,15 @@ import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useLegacyRouteBootstrap } from "@/legacy_frontend/bootstrap/LegacyRouteBootstrapContext";
 import { getCloudinaryOptimizedUrl } from "@/legacy_frontend/utils/image";
+import NavbarBottom from "@/legacy_frontend/NavbarUpdate/NavbarBottom";
+import { getStorefrontLogo, STOREFRONT_LOGO } from "@/lib/storefront-media";
 
 const NavbarTop = lazy(() => import("@/legacy_frontend/NavbarUpdate/NavbarTop"));
-const NavbarBottom = lazy(() => import("@/legacy_frontend/NavbarUpdate/NavbarBottom"));
 const Footer = lazy(() => import("@/legacy_frontend/Footer"));
 const ChatIcon = lazy(() => import("@/legacy_frontend/Chat/ChatIcon"));
 
 function buildFallbackLogoUrl(websiteSetup = null) {
-	const logoUrl =
-		websiteSetup?.sereneJannatLogo?.cloudinary_url ||
-		websiteSetup?.sereneJannatLogo?.cloudinaryUrl ||
-		websiteSetup?.sereneJannatLogo?.url ||
-		"/logo192.png";
-	return getCloudinaryOptimizedUrl(logoUrl, {
+	return getCloudinaryOptimizedUrl(getStorefrontLogo(websiteSetup), {
 		width: 320,
 		quality: "auto:eco",
 	});
@@ -46,7 +42,11 @@ function PublicNavbarFallback() {
 						width='441'
 						height='111'
 						decoding='async'
-						fetchPriority='high'
+						onError={(event) => {
+							if (!event.currentTarget.src.endsWith(STOREFRONT_LOGO)) {
+								event.currentTarget.src = STOREFRONT_LOGO;
+							}
+						}}
 					/>
 				</a>
 				<div className='serene-navbar-fallback__links'>
@@ -72,9 +72,9 @@ function PublicNavbarFallback() {
 					display: flex;
 					align-items: center;
 					justify-content: space-between;
-					padding: 0.5rem 5rem;
-					background: var(--neutral-light);
-					box-shadow: var(--box-shadow-light);
+					padding: 0.5rem clamp(1rem, 6vw, 5rem);
+					background: var(--serene-header);
+					border-bottom: 1px solid var(--serene-border);
 					position: relative;
 					z-index: 1200;
 				}
@@ -89,7 +89,7 @@ function PublicNavbarFallback() {
 				}
 
 				.serene-navbar-fallback__logo img {
-					height: 50px;
+					height: 48px;
 					width: auto;
 					display: block;
 					object-fit: cover;
@@ -104,7 +104,7 @@ function PublicNavbarFallback() {
 				}
 
 				.serene-navbar-fallback__links a {
-					color: var(--primary-color-dark);
+					color: var(--serene-ink);
 					text-decoration: none;
 				}
 
@@ -112,9 +112,12 @@ function PublicNavbarFallback() {
 					display: none;
 					align-items: center;
 					justify-content: center;
-					width: 30px;
-					height: 30px;
-					color: var(--primary-color-dark);
+					width: 44px;
+					height: 44px;
+					border: 1px solid #8fae9d;
+					border-radius: 50%;
+					background: var(--serene-emphasis);
+					color: var(--serene-on-dark);
 					text-decoration: none;
 					flex-shrink: 0;
 				}
@@ -125,15 +128,15 @@ function PublicNavbarFallback() {
 				}
 
 				.serene-navbar-fallback__icon--menu span {
-					width: 22px;
+					width: 20px;
 					height: 2px;
 					border-radius: 999px;
 					background: currentColor;
 				}
 
 				.serene-navbar-fallback__icon--cart svg {
-					width: 30px;
-					height: 30px;
+					width: 23px;
+					height: 23px;
 				}
 
 				@media (max-width: 768px) {
@@ -143,17 +146,14 @@ function PublicNavbarFallback() {
 						left: 0;
 						right: 0;
 						width: 100%;
-						min-height: 66px;
+						min-height: var(--serene-mobile-header-height);
 						padding: 0.5rem;
-						background: rgba(255, 255, 255, 0.98);
-						backdrop-filter: saturate(140%) blur(8px);
-						-webkit-backdrop-filter: saturate(140%) blur(8px);
 						z-index: 1250;
 					}
 
 					.serene-navbar-fallback-spacer {
 						display: block;
-						height: 66px;
+						height: var(--serene-mobile-header-height);
 					}
 
 					.serene-navbar-fallback__icon {
@@ -183,10 +183,9 @@ function PublicNavbarFallback() {
 
 export default function PublicStorefrontShell({ children }) {
 	const pathname = usePathname();
+	const isPodStudio = useLegacyRouteBootstrap()?.type === "pod-product";
 	const hasMountedRef = useRef(false);
 	const [shouldRenderChat, setShouldRenderChat] = useState(false);
-	const [shouldRenderDesktopBottomNav, setShouldRenderDesktopBottomNav] =
-		useState(false);
 	const [shouldRenderFooter, setShouldRenderFooter] = useState(
 		() => pathname !== "/"
 	);
@@ -200,27 +199,6 @@ export default function PublicStorefrontShell({ children }) {
 		window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 		return undefined;
 	}, [pathname]);
-
-	useEffect(() => {
-		if (typeof window === "undefined") return undefined;
-		const mediaQuery = window.matchMedia("(min-width: 769px)");
-		const syncDesktopBottomNav = () => {
-			setShouldRenderDesktopBottomNav(mediaQuery.matches);
-		};
-
-		syncDesktopBottomNav();
-		if (typeof mediaQuery.addEventListener === "function") {
-			mediaQuery.addEventListener("change", syncDesktopBottomNav);
-			return () => {
-				mediaQuery.removeEventListener("change", syncDesktopBottomNav);
-			};
-		}
-
-		mediaQuery.addListener(syncDesktopBottomNav);
-		return () => {
-			mediaQuery.removeListener(syncDesktopBottomNav);
-		};
-	}, []);
 
 	useEffect(() => {
 		if (typeof window === "undefined") return undefined;
@@ -319,28 +297,24 @@ export default function PublicStorefrontShell({ children }) {
 	}, [shouldRenderChat]);
 
 	return (
-		<>
+		<div className='serene-storefront'>
 			<Suspense fallback={<PublicNavbarFallback />}>
-				<NavbarTop />
+				<NavbarTop cartDrawerOnDesktop />
 			</Suspense>
-			{shouldRenderDesktopBottomNav ? (
-				<Suspense fallback={null}>
-					<NavbarBottom />
-				</Suspense>
-			) : null}
+			<NavbarBottom showCartDrawer={false} />
 			<main id='main-content' role='main'>
 				{children}
 				{shouldRenderChat ? (
 					<Suspense fallback={null}>
-						<ChatIcon />
-					</Suspense>
-				) : null}
-				{shouldRenderFooter ? (
-					<Suspense fallback={<div style={{ minHeight: "160px" }} />}>
-						<Footer />
+						<ChatIcon abovePurchaseBar={isPodStudio} />
 					</Suspense>
 				) : null}
 			</main>
-		</>
+			{shouldRenderFooter ? (
+				<Suspense fallback={<div style={{ minHeight: "160px" }} />}>
+					<Footer />
+				</Suspense>
+			) : null}
+		</div>
 	);
 }

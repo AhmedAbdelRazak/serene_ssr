@@ -19,6 +19,7 @@
 
 # production
 /build
+/public/pod-mockups/
 
 # misc
 .DS_Store

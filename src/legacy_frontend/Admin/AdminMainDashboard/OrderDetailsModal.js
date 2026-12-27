@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
+import { paymentLabel } from "../adminOrders.mjs";
 import { Modal, Input, Button, Select, Table, message, Checkbox } from "antd";
 import styled from "styled-components";
 import {
@@ -17,7 +18,8 @@ import ProductEditModal from "./ProductEditModal";
 
 const { Option } = Select;
 
-const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
+const OrderDetailsModal = ({ order, onCancel, onSaved }) => {
+	const [saving, setSaving] = useState(false);
 	// ============================================================
 	// Existing component state
 	// ============================================================
@@ -45,22 +47,11 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 	// ============================================================
 	// NEW: Expenses state/logic
 	// ============================================================
-	// We store the expenses as an array of { label, price }.
-	const [expenses, setExpenses] = useState([]);
-
-	// On mount or when `order` changes, convert `order.orderExpenses` (object)
-	// into an array for table consumption.
-	useEffect(() => {
-		if (order?.orderExpenses) {
-			const arr = Object.entries(order.orderExpenses).map(([label, price]) => ({
-				label,
-				price,
-			}));
-			setExpenses(arr);
-		} else {
-			setExpenses([]);
-		}
-	}, [order]);
+	// This dialog is keyed by order ID. Preserve unsaved expense edits while
+	// saving tracking or shipment changes on the same order.
+	const [expenses, setExpenses] = useState(() =>
+		Object.entries(order.orderExpenses || {}).map(([label, price]) => ({ label, price }))
+	);
 
 	// Handlers for table
 	const handleAddExpenseRow = () => {
@@ -125,27 +116,18 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 		},
 	];
 
-	// Save updated expenses to DB
-	const handleSaveExpenses = async () => {
-		try {
-			// Convert array -> object
-			const newOrderExpenses = expenses.reduce((acc, cur) => {
-				if (cur.label.trim()) {
-					acc[cur.label] = Number(cur.price) || 0;
-				}
-				return acc;
-			}, {});
-
-			await updatingAnOrder2(order._id, user._id, token, "orderExpenses", {
-				orderExpenses: newOrderExpenses,
-			});
-			// Update local order object
-			order.orderExpenses = newOrderExpenses;
-			// Use antd message instead of alert
-			message.success("Expenses updated successfully!");
-		} catch (error) {
-			console.error("Error updating expenses:", error);
+	const handleSaveExpenses = () => {
+		const orderExpenses = Object.create(null);
+		for (const row of expenses) {
+			const label = row.label.trim();
+			if (!label && !Number(row.price)) continue;
+			if (!label || Object.hasOwn(orderExpenses, label) || !Number.isFinite(Number(row.price))) {
+				message.error("Use a unique label and a valid amount for each expense.");
+				return;
+			}
+			orderExpenses[label] = Number(row.price);
 		}
+		return saveChanges("orderExpenses", { orderExpenses }, "Expenses saved.");
 	};
 
 	// ============================================================
@@ -193,73 +175,38 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 		setSendEmailShipTo(false);
 	};
 
-	const handleEditTrackingSubmit = async () => {
+	const saveChanges = async (type, changes, confirmation, notify = false) => {
+		if (saving) return;
+		setSaving(true);
 		try {
-			const updatedTrackingNumber = {
-				trackingNumber,
-				sendEmail: sendEmailTracking ? "yes" : "no",
-			};
-			await updatingAnOrder2(
-				order._id,
-				user._id,
-				token,
-				"trackingNumber",
-				updatedTrackingNumber
-			);
-			order.trackingNumber = trackingNumber;
-			setIsEditTrackingModalVisible(false);
-			message.success("Tracking number updated successfully!");
+			const saved = await updatingAnOrder2(order._id, user._id, token, type, {
+				...changes,
+				sendEmail: notify ? "yes" : "no",
+			});
+			// Preserve SKU details enriched by the listing API.
+			const field = type === "orderExpenses" ? (saved.orderExpenses || {}) : saved[type];
+			onSaved({ ...order, [type]: field, updatedAt: saved.updatedAt });
+			handleEditCancel();
+			if (saved.notificationFailed) {
+				message.warning("Order saved. The notification email could not be confirmed.");
+			} else {
+				message.success(confirmation);
+			}
 		} catch (error) {
-			console.error("Error updating tracking number:", error);
+			message.error(error.message || "Order update failed. Refresh before retrying.");
+		} finally {
+			setSaving(false);
 		}
 	};
 
-	const handleEditStatusSubmit = async () => {
-		try {
-			const updatedStatus = {
-				status,
-				sendEmail: sendEmailStatus ? "yes" : "no",
-			};
-			await updatingAnOrder2(
-				order._id,
-				user._id,
-				token,
-				"status",
-				updatedStatus
-			);
-			order.status = status;
-			setIsEditStatusModalVisible(false);
-			message.success("Order status updated successfully!");
-		} catch (error) {
-			console.error("Error updating status:", error);
-		}
-	};
+	const handleEditTrackingSubmit = () =>
+		saveChanges("trackingNumber", { trackingNumber: trackingNumber.trim() }, "Tracking number saved.", sendEmailTracking);
 
-	const handleEditShipToSubmit = async () => {
-		try {
-			const updatedCustomerDetails = {
-				customerDetails,
-				sendEmail: sendEmailShipTo ? "yes" : "no",
-			};
-			await updatingAnOrder2(
-				order._id,
-				user._id,
-				token,
-				"customerDetails",
-				updatedCustomerDetails
-			);
-			order.customerDetails = customerDetails;
-			setIsEditShipToModalVisible(false);
-			message.success("Shipping details updated successfully!");
-		} catch (error) {
-			console.error("Error updating customer details:", error);
-		}
-	};
+	const handleEditStatusSubmit = () =>
+		saveChanges("status", { status }, "Order status saved.", sendEmailStatus);
 
-	const handleProductUpdate = (updatedOrder) => {
-		// Update the local order object with the new data
-		Object.assign(order, updatedOrder);
-	};
+	const handleEditShipToSubmit = () =>
+		saveChanges("customerDetails", { customerDetails }, "Shipping details saved.", sendEmailShipTo);
 
 	// ============================================================
 	// IMAGE PREVIEW LOGIC
@@ -271,14 +218,13 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 		setModalImage("");
 	};
 
-	if (!order) return null;
-
-	console.log(order, "novariables");
+	const shipping = Number(order.chosenShippingOption?.shippingPrice ?? order.shippingFees ?? 0);
+	const placedAt = order.orderCreationDate || order.createdAt;
 
 	// ============================================================
 	// GROSS / EXPENSES / NET total
 	// ============================================================
-	const grossTotal = Number(order.totalAmountAfterDiscount || 0);
+	const grossTotal = Number(order.totalAmountAfterDiscount ?? order.totalAmount ?? 0);
 	const totalExpensesValue = expenses.reduce(
 		(acc, cur) => acc + Number(cur.price || 0),
 		0
@@ -292,16 +238,16 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
       ────────────────────────────────────────────────────────── */}
 			<Modal
 				title={`Order Details - Invoice Number: ${order.invoiceNumber}`}
-				open={isVisible}
-				onCancel={onCancel}
+				open
+				onCancel={saving ? undefined : onCancel}
+				closable={!saving}
 				footer={null}
-				width={"84%"}
-				style={{ marginLeft: "15.5%" }}
+				width={1200}
 			>
 				{/* 65% / 35% layout */}
-				<div style={{ display: "flex", gap: "16px" }}>
+				<div style={{ display: "flex", flexWrap: "wrap", gap: "16px" }}>
 					{/* LEFT SIDE (65%): Entire existing content */}
-					<div style={{ flex: "0 0 65%" }}>
+					<div style={{ flex: "2 1 560px", minWidth: 0, overflowWrap: "anywhere" }}>
 						<OrderDetailsWrapper>
 							<CardContent>
 								{/* LEFT SIDE: Basic Info */}
@@ -310,8 +256,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 									<StyledText>
 										<FaCalendarAlt style={{ marginRight: "5px" }} />
 										<strong>Order Date:</strong>{" "}
-										{new Date(order.orderCreationDate).toLocaleDateString()}{" "}
-										{new Date(order.orderCreationDate).toLocaleTimeString()}
+										{placedAt ? new Date(placedAt).toLocaleString() : "Unknown"}
 									</StyledText>
 									<StyledText>
 										<FaTruck style={{ marginRight: "5px" }} />
@@ -344,25 +289,25 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 									<StyledText>
 										<FaUser style={{ marginRight: "5px" }} />
 										<strong>
-											Customer Name: {order.customerDetails.name}
+											Customer Name: {order.customerDetails?.name}
 										</strong>{" "}
 									</StyledText>
 									<StyledText>
 										<FaUser style={{ marginRight: "5px" }} />
 										<strong>
-											Customer Phone: {order.customerDetails.phone}
+											Customer Phone: {order.customerDetails?.phone}
 										</strong>{" "}
 									</StyledText>
 									<StyledText>
 										<FaUser style={{ marginRight: "5px" }} />
 										<strong>
-											Customer Email: {order.customerDetails.email}
+											Customer Email: {order.customerDetails?.email}
 										</strong>{" "}
 									</StyledText>
 
 									<StyledText>
 										<FaReceipt style={{ marginRight: "5px" }} />
-										<strong>Ship To:</strong> {order.customerDetails.name}{" "}
+										<strong>Ship To:</strong> {order.customerDetails?.name}{" "}
 										<FaEdit
 											style={{ cursor: "pointer", marginLeft: "10px" }}
 											onClick={handleEditShipToClick}
@@ -371,21 +316,20 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 									<div>
 										<FaTruck style={{ marginRight: "5px" }} />
 										<strong>Carrier:</strong>{" "}
-										{order.chosenShippingOption.carrierName}
+										{order.chosenShippingOption?.carrierName || "Unknown"}
 									</div>
 									<div>
 										<FaTruck style={{ marginRight: "5px" }} />
 										<strong>Ship To Address:</strong>{" "}
-										{order.customerDetails.address},{" "}
-										{order.customerDetails.city}, {order.customerDetails.state}{" "}
-										{order.customerDetails.zipcode}
+										{order.customerDetails?.address},{" "}
+										{order.customerDetails?.city}, {order.customerDetails?.state}{" "}
+										{order.customerDetails?.zipcode}
 									</div>
 
 									<StyledText>
 										<FaBoxOpen style={{ marginRight: "5px" }} />
 										<strong>Shipment Status:</strong>{" "}
-										{order.status.charAt(0).toUpperCase() +
-											order.status.slice(1).toLowerCase()}{" "}
+										{order.status || "Unknown"}{" "}
 										<FaEdit
 											style={{ cursor: "pointer", marginLeft: "10px" }}
 											onClick={handleEditStatusClick}
@@ -397,10 +341,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 											<span>
 												<FaDollarSign style={{ marginRight: "5px" }} />
 												<strong>Payment Status:</strong>{" "}
-												{order.paymentDetails?.payment?.status?.toLowerCase() ===
-												"completed"
-													? "Paid"
-													: "Not Paid"}
+												{paymentLabel(order)}
 											</span>
 										</div>
 
@@ -408,14 +349,14 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 											<span>
 												<FaReceipt style={{ marginRight: "5px" }} />
 												<strong>Order Amount:</strong> $
-												{(order.totalAmount - order.shippingFees).toFixed(2)}
+												{(Number(order.totalAmount ?? grossTotal) - shipping).toFixed(2)}
 											</span>
 										</div>
 
 										<div className='col-md-6'>
 											<span>
 												<FaDollarSign style={{ marginRight: "5px" }} />
-												<strong>Shipping Fees:</strong> ${order.shippingFees}
+												<strong>Shipping Fees:</strong> ${shipping.toFixed(2)}
 											</span>
 										</div>
 
@@ -436,7 +377,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 												<div className='col-md-6' style={{ color: "darkred" }}>
 													<FaDollarSign style={{ marginRight: "5px" }} />
 													<strong>Before Discount Total:</strong> $
-													{order.totalAmount && order.totalAmount.toFixed(2)}
+													{Number(order.totalAmount ?? grossTotal).toFixed(2)}
 												</div>
 											</>
 										)}
@@ -444,7 +385,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 
 									<CenteredText>
 										<strong>Total Amount:</strong>{" "}
-										{Number(order.totalAmountAfterDiscount).toFixed(2)}
+										${grossTotal.toFixed(2)}
 									</CenteredText>
 
 									<SectionTitle>Payment Details</SectionTitle>
@@ -504,21 +445,14 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 
 								{/* RIGHT SIDE: PRODUCTS */}
 								<SectionTitle style={{ marginTop: "25px" }}>
-									Products{" "}
-									<span
-										style={{
-											cursor: "pointer",
-											marginLeft: "10px",
-											fontSize: "18px",
-										}}
-									>
-										(Edit:{" "}
-										<FaEdit onClick={() => handleEditProductClick(order)} />)
-									</span>
+									Products
+									<Button type="link" onClick={() => handleEditProductClick({})}>
+										Add a product
+									</Button>
 								</SectionTitle>
 
 								{/* ================= NO-VARIABLE PRODUCTS ================= */}
-								{order.productsNoVariable.map((product) => {
+								{(order.productsNoVariable || []).map((product) => {
 									// Fallback for POD image
 									const displayImg =
 										product.image && product.image.length > 0
@@ -667,7 +601,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 								})}
 
 								{/* ================= PRODUCTS WITH VARIABLES ================= */}
-								{order.chosenProductQtyWithVariables.map((product) => {
+								{(order.chosenProductQtyWithVariables || []).map((product) => {
 									// Fallback for POD image
 									const displayImg =
 										product.image && product.image.length > 0
@@ -844,7 +778,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 					{/* RIGHT SIDE (35%): Edit Expenses */}
 					<div
 						style={{
-							flex: "0 0 35%",
+							flex: "1 1 320px", minWidth: 0, overflowX: "auto",
 							borderLeft: "1px solid #ccc",
 							paddingLeft: "16px",
 						}}
@@ -865,7 +799,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 						>
 							+ Add Expense
 						</Button>
-						<Button type='primary' onClick={handleSaveExpenses} block>
+						<Button type='primary' loading={saving} onClick={handleSaveExpenses} block>
 							Save Expenses
 						</Button>
 
@@ -908,15 +842,15 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 			<Modal
 				title='Edit Tracking Number'
 				open={isEditTrackingModalVisible}
-				onCancel={handleEditCancel}
+				onCancel={saving ? undefined : handleEditCancel}
 				footer={[
-					<Button key='cancel' onClick={handleEditCancel}>
+					<Button key='cancel' disabled={saving} onClick={handleEditCancel}>
 						Cancel
 					</Button>,
 					<Button
 						key='submit'
 						type='primary'
-						onClick={handleEditTrackingSubmit}
+						loading={saving} onClick={handleEditTrackingSubmit}
 					>
 						Save
 					</Button>,
@@ -942,12 +876,12 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 			<Modal
 				title='Edit Status'
 				open={isEditStatusModalVisible}
-				onCancel={handleEditCancel}
+				onCancel={saving ? undefined : handleEditCancel}
 				footer={[
-					<Button key='cancel' onClick={handleEditCancel}>
+					<Button key='cancel' disabled={saving} onClick={handleEditCancel}>
 						Cancel
 					</Button>,
-					<Button key='submit' type='primary' onClick={handleEditStatusSubmit}>
+					<Button key='submit' type='primary' loading={saving} onClick={handleEditStatusSubmit}>
 						Save
 					</Button>,
 				]}
@@ -958,7 +892,7 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 					onChange={(value) => setStatus(value)}
 					style={{ width: "100%", marginBottom: 10 }}
 				>
-					<Option value='In processing'>In Processing</Option>
+					<Option value='In Process'>In Process</Option>
 					<Option value='Ready To Ship'>Ready To Ship</Option>
 					<Option value='Shipped'>Shipped</Option>
 					<Option value='Delivered'>Delivered</Option>
@@ -980,12 +914,12 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 			<Modal
 				title='Edit Ship To Details'
 				open={isEditShipToModalVisible}
-				onCancel={handleEditCancel}
+				onCancel={saving ? undefined : handleEditCancel}
 				footer={[
-					<Button key='cancel' onClick={handleEditCancel}>
+					<Button key='cancel' disabled={saving} onClick={handleEditCancel}>
 						Cancel
 					</Button>,
-					<Button key='submit' type='primary' onClick={handleEditShipToSubmit}>
+					<Button key='submit' type='primary' loading={saving} onClick={handleEditShipToSubmit}>
 						Save
 					</Button>,
 				]}
@@ -1023,6 +957,12 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 					style={{ marginBottom: "10px" }}
 				/>
 				<Input
+					placeholder='City'
+					value={customerDetails.city}
+					onChange={(e) => setCustomerDetails({ ...customerDetails, city: e.target.value })}
+					style={{ marginBottom: "10px" }}
+				/>
+				<Input
 					placeholder='State'
 					value={customerDetails.state}
 					onChange={(e) =>
@@ -1054,10 +994,11 @@ const OrderDetailsModal = ({ isVisible, order, onCancel, setIsVisible }) => {
 					isVisible={isEditProductModalVisible}
 					product={selectedProduct}
 					order={order}
-					onCancel={handleEditCancel}
-					onUpdate={handleProductUpdate}
-					setIsVisible={setIsEditProductModalVisible}
-					setIsVisibleMain={setIsVisible}
+					onCancel={saving ? undefined : handleEditCancel}
+					onUpdate={(saved) => {
+						onSaved(saved);
+						onCancel();
+					}}
 				/>
 			)}
 

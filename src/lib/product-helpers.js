@@ -1,10 +1,13 @@
 import { POD_OCCASIONS } from "./pod-occasions";
 import { SITE_URL } from "./config";
 import {
+  findMatchingPodVariant,
   normalizePodProduct,
   resolveInitialPodVariantSelection,
 } from "./pod-product";
+import { getArchivedPodMockup } from "./pod-mockup-archive";
 import { stripHtml, toSlug, uniqueStrings } from "./utils";
+import { getGlassCopy, isGlassProduct } from "./glass-catalog.mjs";
 
 const CLOUDINARY_BASE_URL =
   "https://res.cloudinary.com/infiniteapps/image/upload/";
@@ -404,6 +407,7 @@ export function getPodDefaultDesignImages(
     color = "",
     size = "",
     scent = "",
+    variantId = "",
     viewIndex = 0,
     allowOccasionFallback = false,
     limit = 3,
@@ -411,6 +415,17 @@ export function getPodDefaultDesignImages(
 ) {
   if (normalizeToken(name)) return [];
   if (!normalizeToken(occasion) && !allowOccasionFallback) return [];
+  const archiveVariant = variantId || findMatchingPodVariant(normalizePodProduct(product), { color, size, scent })?.id;
+  const archiveImages = ["signature", "garden", "nocturne"]
+    .map((style) => getArchivedPodMockup(product?._id, archiveVariant, occasion, style, "front", "jpg"))
+    .filter(Boolean)
+    .map((path) => new URL(path, SITE_URL).href);
+  if (archiveImages.length) {
+    const rankedImages = viewIndex > 0 && archiveImages[viewIndex]
+      ? [archiveImages[viewIndex], ...archiveImages.filter((_, index) => index !== viewIndex)]
+      : archiveImages;
+    return rankedImages.slice(0, Math.max(1, limit));
+  }
   const matchedAttr = findBestProductAttribute(product, { color, size, scent });
   const collections = [];
   if (Array.isArray(matchedAttr?.defaultDesigns)) {
@@ -598,6 +613,7 @@ export function getPrimaryProductImage(
     size,
     scent,
     viewIndex,
+    allowOccasionFallback: isPodProduct(product),
   });
   const matchedAttr = findBestProductAttribute(product, { color, size, scent });
   const rankedVariantImage = getPodGalleryImages(
@@ -662,6 +678,7 @@ export function getProductSeoImages(product = {}, selection = {}, limit = 4) {
     const preferredImages = preferredSeoImageUrls([
       ...getPodDefaultDesignImages(product, {
         ...representativeSelection,
+        variantId: selection.variantId,
         limit: safeLimit,
       }),
       toPreferredSeoImageUrl(
@@ -713,6 +730,10 @@ export function getProductSeoImages(product = {}, selection = {}, limit = 4) {
 }
 
 export function getProductDisplayName(product = {}) {
+  if (isGlassProduct(product)) {
+    return getGlassCopy(product)?.[0] ||
+      toDisplayTitle(product.productName.replace(/windchime/gi, "wind chime").replace(/\s+/g, " "));
+  }
   const isPod = hasPodProductSignal(product);
   const preferredName = isPod
     ? product?.printifyProductDetails?.title || product?.productName
@@ -721,9 +742,15 @@ export function getProductDisplayName(product = {}) {
 }
 
 export function getProductDescription(product = {}) {
+  const glassCopy = getGlassCopy(product);
+  if (glassCopy) return glassCopy[1];
   const text = stripHtml(
     product?.description || product?.printifyProductDetails?.description || "",
   );
+  if (isGlassProduct(product)) {
+    return text.replace(/&(?:nbsp|#160|#xA0);/gi, " ").replace(/\s+/g, " ").trim() ||
+      getProductDisplayName(product);
+  }
   return text || "Shop premium handcrafted and print-on-demand gifts.";
 }
 

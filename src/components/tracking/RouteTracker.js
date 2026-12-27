@@ -1,19 +1,23 @@
 "use client";
 
-import { useEffect } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { useEffect, useRef } from "react";
 import { trackPageView } from "@/lib/tracking-client";
 
-export default function RouteTracker() {
-	const pathname = usePathname();
-	const searchParams = useSearchParams();
+export default function RouteTracker({ pathname, search, enabled }) {
+	const previous = useRef({ key: "", analytics: false, marketing: false });
 
 	useEffect(() => {
-		const query = searchParams?.toString() || "";
-		const fullPath = query ? `${pathname}?${query}` : pathname;
-		trackPageView(fullPath);
-	}, [pathname, searchParams]);
+		const key = pathname;
+		if (previous.current.key !== key) {
+			previous.current = { key, analytics: false, marketing: false };
+		}
+		const tracked = trackPageView({
+			analytics: enabled.analytics && !previous.current.analytics,
+			marketing: enabled.marketing && !previous.current.marketing,
+		});
+		previous.current.analytics ||= tracked.analytics;
+		previous.current.marketing ||= tracked.marketing;
+	}, [pathname, search, enabled]);
 
 	return null;
 }
-

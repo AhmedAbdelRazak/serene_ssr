@@ -172,6 +172,7 @@ export async function getPageSitemapEntries(request) {
 
 export async function getCollectionSitemapEntries(request) {
   const entries = [
+    { loc: absoluteUrl("/glass", request) },
     { loc: absoluteUrl("/our-products", request) },
     { loc: absoluteUrl("/custom-gifts", request) },
   ];

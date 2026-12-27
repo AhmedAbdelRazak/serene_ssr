@@ -10,6 +10,7 @@ import PublicStorefrontShell from "./PublicStorefrontShell";
 export default function PublicPageFrame({
 	routePath,
 	routeExact = true,
+	staticRoute = false,
 	initialRouteData = null,
 	children,
 }) {
@@ -25,7 +26,7 @@ export default function PublicPageFrame({
 		<LegacyRouteBootstrapProvider initialRouteData={bootstrapData}>
 			<CartProvider>
 				<Suspense fallback={null}>
-					<PublicRouterBridge>
+					<PublicRouterBridge staticPath={staticRoute ? routePath : undefined}>
 						<PublicStorefrontShell>
 							<Route path={routePath} exact={routeExact}>
 								{children}

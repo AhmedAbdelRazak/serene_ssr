@@ -8,12 +8,6 @@ function trimTrailingSlash(value = "") {
 	return `${value || ""}`.trim().replace(/\/+$/, "");
 }
 
-function ensureApiPrefix(value = "") {
-	const base = trimTrailingSlash(value);
-	if (!base) return "";
-	return /\/api$/i.test(base) ? base : `${base}/api`;
-}
-
 function stripApiSuffix(value = "") {
 	const base = trimTrailingSlash(value);
 	return base.replace(/\/api$/i, "");
@@ -41,7 +35,7 @@ function resolveApiProxyOrigin() {
 	if (isAbsoluteUrl(explicitOrigin)) return stripApiSuffix(explicitOrigin);
 
 	const configuredOrigin = stripApiSuffix(
-		process.env.NEXT_PUBLIC_API_URL_MAIN || "",
+		process.env.NEXT_PUBLIC_API_URL_MAIN || process.env.NEXT_PUBLIC_API_URL || "",
 	);
 	const siteOrigin = getUrlOrigin(process.env.NEXT_PUBLIC_MAIN_URL || "");
 	const apiOrigin = getUrlOrigin(configuredOrigin);
@@ -53,17 +47,13 @@ function resolveApiProxyOrigin() {
 	return fallbackApiOrigin;
 }
 
-const normalizedApiUrl = ensureApiPrefix(
-	process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_URL_MAIN || "",
-);
-const normalizedApiMain = stripApiSuffix(
-	process.env.NEXT_PUBLIC_API_URL_MAIN || process.env.NEXT_PUBLIC_API_URL || "",
-);
 const apiOrigin = resolveApiProxyOrigin();
 
 const nextConfig = {
 	reactStrictMode: false,
 	poweredByHeader: false,
+	// Socket.IO uses a trailing slash even though storefront pages do not.
+	skipTrailingSlashRedirect: true,
 	compiler: {
 		styledComponents: true,
 	},
@@ -89,8 +79,7 @@ const nextConfig = {
 		return config;
 	},
 	env: {
-		REACT_APP_API_URL: normalizedApiUrl,
-		REACT_APP_API_URL_MAIN: normalizedApiMain,
+		REACT_APP_API_URL: "/api",
 		REACT_APP_MAIN_URL: process.env.NEXT_PUBLIC_MAIN_URL || "",
 		REACT_APP_GOOGLE_CLIENT_ID: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "",
 		REACT_APP_GOOGLE_ANALYTICS_MEASUREMENTID:
@@ -122,10 +111,44 @@ const nextConfig = {
 				source: "/backend-api/:path*",
 				destination: `${apiOrigin.replace(/\/+$/, "")}/api/:path*`,
 			},
+			{
+				source: "/socket.io/",
+				destination: `${apiOrigin}/socket.io/`,
+			},
+		];
+	},
+	async redirects() {
+		return [
+			{
+				source: "/:path((?!socket\\.io(?:/|$)).+)/",
+				destination: "/:path",
+				permanent: true,
+			},
 		];
 	},
 	async headers() {
 		return [
+			// Cloudflare's email rewriting changes these React pages before hydration.
+			{
+				source: "/:page(about|contact|privacy-policy-terms-conditions|return-refund-policy)",
+				headers: [{ key: "Cache-Control", value: "no-transform, s-maxage=1800, stale-while-revalidate=31534200" }],
+			},
+			{
+				source: "/custom-gifts/:segments+",
+				headers: [{ key: "Cache-Control", value: "no-transform, private, no-cache, no-store, max-age=0, must-revalidate" }],
+			},
+			{
+				source: "/storefront-media/:file([a-f0-9]{32}-[0-9]+\\.webp)",
+				headers: [{ key: "Cache-Control", value: "public, max-age=2592000" }],
+			},
+			{
+				source: "/fonts/:file((?:allison|montserrat|oleo-script)-v[0-9]+-[a-z-]+(?:-[0-9]+)?\\.woff2)",
+				headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+			},
+			{
+				source: "/pod-mockups/:version(v[0-9]+)/:group([0-9a-f]{18})/:image([a-z0-9-]+\\.(?:webp|jpg))",
+				headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+			},
 			{
 				source: "/logo192.png",
 				headers: [
@@ -143,7 +166,7 @@ const nextConfig = {
 					{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
 					{
 						key: "Permissions-Policy",
-						value: "camera=(), microphone=(), geolocation=()",
+						value: "camera=(), microphone=(), geolocation=(), local-network-access=(), local-network=(), loopback-network=()",
 					},
 					{ key: "X-DNS-Prefetch-Control", value: "on" },
 				],

@@ -7,70 +7,20 @@ import {
 } from "@/lib/api";
 import { preload } from "react-dom";
 import { createMetadata } from "@/lib/seo";
-import { getCloudinaryOptimizedUrl } from "@/legacy_frontend/utils/image";
+import { getHomeHeroImage } from "@/lib/storefront-media";
 import { buildProductPath, getProductDisplayName } from "@/lib/product-helpers";
 
 export const revalidate = 300;
 
 export const metadata = createMetadata({
-	title: "Serene Jannat | Personalized Gifts, Print On Demand, and Home Decor",
+	title: "Serene Jannat | Glass Decor and Personalized Gifts",
 	description:
-		"Discover featured products, new arrivals, and custom design gifts. Personalize in seconds and shop with confidence.",
+		"Shop glass vases, decorative bowls and wind chimes, or create a personalized gift for a special occasion.",
 	pathname: "/",
 });
 
-function getHomeHeroAsset(websiteSetup = null) {
-	const heroUrl = `${
-		websiteSetup?.homeMainBanners?.[0]?.cloudinary_url ||
-		websiteSetup?.homeMainBanners?.[0]?.cloudinaryUrl ||
-		websiteSetup?.homeMainBanners?.[0]?.url ||
-		""
-	}`.trim();
-	if (!heroUrl) return null;
-
-	if (heroUrl.includes("res.cloudinary.com")) {
-		const hero480 = getCloudinaryOptimizedUrl(heroUrl, {
-			width: 480,
-			quality: "auto:eco",
-		});
-		const hero768 = getCloudinaryOptimizedUrl(heroUrl, {
-			width: 768,
-			quality: "auto:eco",
-		});
-		const hero960 = getCloudinaryOptimizedUrl(heroUrl, {
-			width: 960,
-			quality: "auto:good",
-		});
-		const hero1280 = getCloudinaryOptimizedUrl(heroUrl, {
-			width: 1280,
-			quality: "auto:good",
-		});
-
-		return {
-			preloadHref: hero960,
-			src: hero480,
-			srcSet: [
-				`${hero480} 480w`,
-				`${hero768} 768w`,
-				`${hero960} 960w`,
-				`${hero1280} 1280w`,
-			].join(", "),
-			sizes: "100vw",
-		};
-	}
-
-	return {
-		preloadHref: heroUrl,
-		src: heroUrl,
-		srcSet: "",
-		sizes: "100vw",
-	};
-}
-
-function preloadHomeHero(heroAsset = null) {
-	if (!heroAsset?.preloadHref) return;
-
-	preload(heroAsset.preloadHref, {
+function preloadHomeHero(heroAsset) {
+	preload(heroAsset.src, {
 		as: "image",
 		...(heroAsset.srcSet
 			? {
@@ -89,6 +39,7 @@ function buildHomeSeoLinks({
 	customDesignProducts = [],
 } = {}) {
 	const links = [
+		{ href: "/glass", label: "Shop glass decor" },
 		{ href: "/our-products", label: "Shop all products" },
 		{ href: "/custom-gifts", label: "Personalized custom gifts" },
 		{ href: "/about", label: "About Serene Jannat" },
@@ -129,42 +80,6 @@ function buildHomeSeoLinks({
 	});
 }
 
-async function sanitizeHomeCategories(categories = []) {
-	if (!Array.isArray(categories) || categories.length === 0) {
-		return [];
-	}
-
-	const settled = await Promise.allSettled(
-		categories.map(async (category) => {
-			const thumbnailUrl = `${category?.thumbnail?.[0]?.url || ""}`.trim();
-			if (!thumbnailUrl) return category;
-			if (!thumbnailUrl.includes("res.cloudinary.com")) return category;
-
-			try {
-				const response = await fetch(thumbnailUrl, {
-					method: "HEAD",
-					next: { revalidate: 1800 },
-					cache: "force-cache",
-				});
-				if (response.ok || (response.status !== 404 && response.status !== 410)) {
-					return category;
-				}
-			} catch {
-				return category;
-			}
-
-			return {
-				...category,
-				thumbnail: [],
-			};
-		})
-	);
-
-	return settled.map((entry, index) =>
-		entry.status === "fulfilled" ? entry.value : categories[index]
-	);
-}
-
 export default async function HomePage() {
 	const [
 		websiteSetupResult,
@@ -192,13 +107,10 @@ export default async function HomePage() {
 
 	const websiteSetup =
 		websiteSetupResult.status === "fulfilled" ? websiteSetupResult.value : null;
-	const heroAsset = getHomeHeroAsset(websiteSetup);
-	preloadHomeHero(heroAsset);
+	preloadHomeHero(getHomeHeroImage(websiteSetup?.homeMainBanners?.[0]));
 	const categoriesPayload =
 		categoriesResult.status === "fulfilled" ? categoriesResult.value : null;
-	const sanitizedCategories = await sanitizeHomeCategories(
-		Array.isArray(categoriesPayload?.categories) ? categoriesPayload.categories : []
-	);
+	const categories = Array.isArray(categoriesPayload?.categories) ? categoriesPayload.categories : [];
 	const featuredProducts =
 		featuredProductsResult.status === "fulfilled" &&
 		Array.isArray(featuredProductsResult.value)
@@ -219,7 +131,7 @@ export default async function HomePage() {
 
 	const hasHomeBootstrap =
 		Boolean(websiteSetup) ||
-		Boolean(Array.isArray(categoriesPayload?.categories) && categoriesPayload.categories.length) ||
+		Boolean(categories.length) ||
 		Boolean(featuredProducts.length) ||
 		Boolean(newArrivalProducts.length) ||
 		Boolean(customDesignProducts.length);
@@ -228,7 +140,7 @@ export default async function HomePage() {
 		? {
 				type: "home",
 				websiteSetup,
-				categories: sanitizedCategories,
+				categories,
 				subcategories: Array.isArray(categoriesPayload?.subcategories)
 					? categoriesPayload.subcategories
 					: [],
@@ -238,23 +150,21 @@ export default async function HomePage() {
 			}
 		: null;
 	const seoLinks = buildHomeSeoLinks({
-		categories: sanitizedCategories,
+		categories,
 		featuredProducts,
 		newArrivalProducts,
 		customDesignProducts,
 	});
 
 	return (
-		<>
-			<HomeRouteClient initialRouteData={initialRouteData} />
+		<HomeRouteClient initialRouteData={initialRouteData}>
 			<SeoCrawlSupport
-				title='Shop Personalized Gifts, Home Decor, and Custom Designs'
-				description='Serene Jannat helps shoppers find handcrafted decor, thoughtful gifts, candles, seasonal pieces, and personalized print-on-demand products for birthdays, anniversaries, holidays, and everyday moments.'
-				paragraphs={[
-					"Explore curated collections, browse new arrivals, or customize a gift with names, photos, and occasion-ready artwork. Every public page links back to the main shopping paths so customers and crawlers can move through the storefront clearly.",
-				]}
-				links={seoLinks}
+				title='Explore the shop'
+				links={seoLinks.slice(0, 10)}
+				headingLevel={2}
+				compact
+				visuallyHidden={false}
 			/>
-		</>
+		</HomeRouteClient>
 	);
 }

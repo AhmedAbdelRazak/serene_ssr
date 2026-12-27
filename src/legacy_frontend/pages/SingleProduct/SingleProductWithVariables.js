@@ -4,6 +4,9 @@ import { Suspense, lazy, useMemo } from "react";
 import { useRef } from "react";
 import { useHistory, useLocation } from "react-router-dom";
 import { Collapse } from "antd";
+import { buildCommerceItem } from "@/lib/commerce-item";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
+import { useCommerceItemView } from "@/lib/commerce-views";
 import { useCartContext } from "../../cart_context";
 import { toast } from "react-toastify";
 import { getColors, like, unlike, userlike, userunlike } from "../../apiCore";
@@ -41,37 +44,6 @@ const buildVariantSearch = ({ color = "", size = "" } = {}) => {
 	if (size && size !== "nosizes") params.set("size", size);
 	return params.toString();
 };
-
-function emitGaEvent(payload = {}) {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-}
-
-function emitFbTrack(eventName, payload = {}, options = {}) {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-}
-
-async function postFacebookConversion(payload = {}) {
-	try {
-		await fetch(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-}
 
 function resolveClosestProductAttribute(productAttributes = [], color = "", size = "") {
 	if (!Array.isArray(productAttributes) || productAttributes.length === 0) return null;
@@ -231,6 +203,9 @@ const SingleProductWithVariables = ({ product, likee, setLikee }) => {
 		updateChosenAttributes(nextAttribute.color, nextAttribute.size);
 	};
 
+	const commerceItem = useMemo(() => buildCommerceItem(product, { attribute: chosenAttributes }), [product, chosenAttributes]);
+	useCommerceItemView(commerceItem);
+
 	const handleAddToCart = () => {
 		if (!chosenAttributes) {
 			toast.error("Please select valid color and size");
@@ -267,6 +242,10 @@ const SingleProductWithVariables = ({ product, likee, setLikee }) => {
 			} else {
 				setLikee(!likee);
 				setLikes(data.likes.length);
+				if (commerceItem) void trackCommerceEvent({
+					name: likee ? "remove_from_wishlist" : "add_to_wishlist",
+					items: [commerceItem], value: commerceItem.price,
+				});
 
 				setTimeout(function () {
 					window.location.reload(false);
@@ -620,40 +599,7 @@ const SingleProductWithVariables = ({ product, likee, setLikee }) => {
 					)}
 					<ButtonContainer>
 						<ActionButton
-							onClick={() => {
-								handleAddToCart();
-								emitGaEvent({
-									category: "SingleProduct Add To Cart",
-									action: "User Added To The Cart From Single Product",
-								});
-
-								emitFbTrack("AddToCart", {
-									content_name: product.productName,
-									content_ids: [product._id],
-									content_type: "product",
-									currency: "USD",
-									value: product.priceAfterDiscount || product.price,
-									contents: [
-										{
-											id: product._id,
-											quantity: 1,
-										},
-									],
-								});
-
-								const eventId = `AddToCart-SingleProduct-${product?._id}-${Date.now()}`;
-
-								void postFacebookConversion({
-									eventName: "AddToCart",
-									eventId,
-									email: user?.email || "Unknown",
-									phone: user?.phone || "Unknown",
-									currency: "USD",
-									value: product?.priceAfterDiscount || product?.price,
-									contentIds: [product?._id],
-									userAgent: window.navigator.userAgent,
-								});
-							}}
+							onClick={handleAddToCart}
 							color='var(--primary-color-darker)'
 							disabled={isOutOfStock}
 						>

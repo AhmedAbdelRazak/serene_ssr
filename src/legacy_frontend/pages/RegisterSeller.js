@@ -1,5 +1,5 @@
 ﻿/** @format */
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Link, Redirect } from "react-router-dom";
 import { Form, Input, Button, Typography, Row, Col, Card } from "antd";
 import {
@@ -16,7 +16,6 @@ import { shouldRenderGoogleAuth } from "../auth/googleAuthAvailability";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.min.css";
 import { Helmet } from "react-helmet-async";
-import ReactGA from "react-ga4";
 
 const { Title } = Typography;
 
@@ -232,11 +231,6 @@ const RegisterSeller = () => {
 			return <Redirect to='/' />;
 		}
 	};
-
-	// Google Analytics
-	useEffect(() => {
-		ReactGA.send(window.location.pathname + window.location.search);
-	}, []);
 
 	/**
 	 * Render the actual form + Google login

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { useHistory } from "react-router-dom";
+import React, { useCallback, useEffect, useState } from "react";
+import { useHistory, useLocation } from "react-router-dom";
 import styled from "styled-components";
 import { Tabs } from "antd";
 import {
@@ -17,39 +17,25 @@ import AllStoresForAdmin from "./AllStoresForAdmin";
 const AdminDashboard = () => {
 	const [AdminMenuStatus, setAdminMenuStatus] = useState(false);
 	const [collapsed, setCollapsed] = useState(false);
-	const [activeTab, setActiveTab] = useState("OrdersReport");
-	const [isModalVisible, setIsModalVisible] = useState(false);
 	const [selectedOrder, setSelectedOrder] = useState(null);
+	const [revision, setRevision] = useState(0);
 	const history = useHistory();
+	const { search } = useLocation();
+	const tab = new URLSearchParams(search).get("tab");
 
 	useEffect(() => {
-		if (window.innerWidth <= 1000) {
+		if (window.innerWidth <= 1200) {
 			setCollapsed(true);
 		}
 		// eslint-disable-next-line
 	}, []);
 
-	useEffect(() => {
-		const params = new URLSearchParams(window.location.search);
-		const tab = params.get("tab");
-		if (tab) {
-			setActiveTab(tab);
-		}
-		// eslint-disable-next-line
+	const handleOrderSaved = useCallback((updatedOrder) => {
+		setSelectedOrder(updatedOrder);
+		setRevision((previous) => previous + 1);
 	}, []);
 
-	const showModal = (order) => {
-		setSelectedOrder(order);
-		setIsModalVisible(true);
-	};
-
-	const handleCancel = () => {
-		setIsModalVisible(false);
-		setSelectedOrder(null);
-	};
-
 	const handleTabChange = (tabKey) => {
-		setActiveTab(tabKey);
 		history.push(`/admin/dashboard?tab=${tabKey}`);
 	};
 
@@ -61,7 +47,7 @@ const AdminDashboard = () => {
 					<BarChartOutlined /> Order Report
 				</span>
 			),
-			children: <AdminReports showModal={showModal} />,
+			children: <AdminReports key={revision} />,
 		},
 		{
 			key: "OrdersHistory",
@@ -70,7 +56,7 @@ const AdminDashboard = () => {
 					<HistoryOutlined /> Orders History
 				</span>
 			),
-			children: <OrdersHistory showModal={showModal} />,
+			children: <OrdersHistory showModal={setSelectedOrder} revision={revision} />,
 		},
 		{
 			key: "OrdersInProgress",
@@ -79,7 +65,7 @@ const AdminDashboard = () => {
 					<UnorderedListOutlined /> Orders In Progress
 				</span>
 			),
-			children: <OrdersInProgress showModal={showModal} />,
+			children: <OrdersInProgress showModal={setSelectedOrder} revision={revision} />,
 		},
 		{
 			key: "allStores",
@@ -88,9 +74,10 @@ const AdminDashboard = () => {
 					<UnorderedListOutlined /> All Stores/ Brands
 				</span>
 			),
-			children: <AllStoresForAdmin showModal={showModal} />,
+			children: <AllStoresForAdmin showModal={setSelectedOrder} />,
 		},
 	];
+	const activeTab = tabItems.some((item) => item.key === tab) ? tab : "OrdersInProgress";
 
 	return (
 		<AdminDashboardWrapper collapsed={collapsed}>
@@ -122,12 +109,14 @@ const AdminDashboard = () => {
 				</div>
 			</div>
 
-			<OrderDetailsModal
-				isVisible={isModalVisible}
-				order={selectedOrder}
-				onCancel={handleCancel}
-				setIsVisible={setIsModalVisible}
-			/>
+			{selectedOrder && (
+				<OrderDetailsModal
+					key={selectedOrder._id}
+					order={selectedOrder}
+					onCancel={() => setSelectedOrder(null)}
+					onSaved={handleOrderSaved}
+				/>
+			)}
 		</AdminDashboardWrapper>
 	);
 };
@@ -146,6 +135,10 @@ const AdminDashboardWrapper = styled.div`
 			props.collapsed ? "5% 95%" : "17% 83%"};
 	}
 
+	.otherContentWrapper {
+		min-width: 0;
+	}
+
 	.container-wrapper {
 		border: 2px solid var(--border-color-light);
 		padding: 20px;
@@ -155,9 +148,13 @@ const AdminDashboardWrapper = styled.div`
 		transition: var(--main-transition);
 	}
 
-	@media (max-width: 1000px) {
+	@media (max-width: 1200px) {
 		.grid-container-main {
 			grid-template-columns: 100%;
+		}
+		.container-wrapper {
+			margin: 0 4px;
+			padding: 10px;
 		}
 	}
 `;

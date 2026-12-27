@@ -8,11 +8,12 @@ const { Option } = Select;
 
 const Z3StepTwo = ({
 	step,
-	handleShippingOptionChange, // We'll keep it, though we're using our own handler
+	handleShippingOptionChange,
 	handleStateChange,
 	handleAddressChange,
 	handleCityChange,
 	allShippingOptions,
+	shippingUnavailable,
 	handlePreviousStep,
 	handleNextStep,
 	state,
@@ -26,144 +27,13 @@ const Z3StepTwo = ({
 	customerDetails,
 	handleCustomerDetailChange,
 }) => {
-	const { cart, addShipmentDetails } = useCartContext();
-
-	// 1) Does the cart have at least one Printify item?
-	const hasPrintifyItem = cart.some((item) => item.isPrintifyProduct);
-
-	// 2) Specifically, does the cart have a Printify item with a custom design?
+	const { cart } = useCartContext();
 	const hasCustomDesignPOD = cart.some(
 		(item) => item.isPrintifyProduct && item.customDesign
 	);
 
-	// 3) Check if multiple store IDs
 	const distinctStoreIds = [...new Set(cart.map((item) => item.storeId))];
 	const hasMultipleStores = distinctStoreIds.length > 1;
-
-	// 4) Helper to compute shipping cost (original logic) + 75% extra if multiple stores
-	const getFinalShippingCost = (option) => {
-		const personalStockCount = cart.filter(
-			(item) => !item.isPrintifyProduct
-		).length;
-		// eslint-disable-next-line
-		const printifyCount = cart.filter((item) => item.isPrintifyProduct).length;
-
-		let finalPrice = 0;
-		// If there's at least one personal-stock item, start with option.shippingPrice
-		if (personalStockCount > 0) {
-			finalPrice += option.shippingPrice;
-			// Add $3 for each additional personal-stock item beyond the first
-			if (personalStockCount > 1) {
-				finalPrice += (personalStockCount - 1) * 3;
-			}
-		}
-		// For Printify items, add $4 for each
-		// ----------------------------------------------
-		// Updated logic to handle "Mug" vs. non-mug, plus +4 for each additional POD item
-		cart
-			.filter((item) => item.isPrintifyProduct)
-			.forEach((item) => {
-				const isMug = item.name.toLowerCase().includes("mug");
-				const isCandle = item.name.toLowerCase().includes("candle");
-				const basePrice = isMug || isCandle ? 8 : 6; // If "Mug" in name => 8, otherwise 6
-				const quantity = item.amount || 1;
-
-				// Add base for the first POD product
-				finalPrice += basePrice;
-
-				// For each extra unit of this product => +4
-				if (quantity > 1) {
-					finalPrice += 4 * (quantity - 1);
-				}
-			});
-		// ----------------------------------------------
-
-		// If there are multiple store IDs, add a 75% surcharge
-		if (hasMultipleStores) {
-			finalPrice *= 1.75;
-		}
-
-		return finalPrice;
-	};
-
-	// 5) When user picks a shipping option, compute final shipping & save to cart context
-	const handleLocalShippingOptionChange = (optionId) => {
-		const chosenOption = allShippingOptions.find((opt) => opt._id === optionId);
-		if (!chosenOption) return;
-
-		const finalShippingPrice = getFinalShippingCost(chosenOption);
-		const finalChosenOption = {
-			...chosenOption,
-			shippingPrice: finalShippingPrice,
-		};
-		addShipmentDetails(finalChosenOption);
-	};
-
-	// 6) Cities eligible for local shipping (Pickup/Local Delivery)
-	const closeCities = [
-		"San Bernardino",
-		"Riverside",
-		"Redlands",
-		"Ontario",
-		"Fontana",
-		"Rancho Cucamonga",
-		"Colton",
-		"Loma Linda",
-		"Highland",
-		"Hesperia",
-		"Moreno Valley",
-		"Crestline",
-		"Twin Peaks",
-		"Big Bear",
-		"Blue Jay",
-		"Inland Empire",
-		"Anaheim",
-		"Orange County",
-		"Banning",
-		"Redlands", // Even if duplicated
-		"Upland",
-		"Chino",
-		"Montclair",
-	];
-
-	// Both "Pickup" and "Local Delivery" IDs
-	const localShippingIDs = [
-		"67ef156040130b857c44baa1",
-		"67ef157340130b857c44baa5",
-	];
-
-	// 7) Filter shipping options (original style):
-	//    - Exclude local shipping if:
-	//         1) not in California, OR
-	//         2) city/address not in closeCities, OR
-	//         3) there's at least 1 Printify item in the cart
-	//    - Otherwise (UPS/USPS) show it for everyone
-	const filteredShippingOptions = allShippingOptions.filter((option) => {
-		if (localShippingIDs.includes(option._id)) {
-			// If there's a Printify item, exclude local shipping
-			if (hasPrintifyItem) {
-				return false;
-			}
-			// If not California, exclude
-			if (state.toLowerCase() !== "california") {
-				return false;
-			}
-			// Must match city or address to at least one "closeCity"
-			const cityMatch = closeCities.some((c) =>
-				city.toLowerCase().includes(c.toLowerCase())
-			);
-			const addressMatch = closeCities.some((c) =>
-				address.toLowerCase().includes(c.toLowerCase())
-			);
-			if (!cityMatch && !addressMatch) {
-				return false;
-			}
-			// Passed all checks => local shipping is allowed
-			return true;
-		}
-		// If it's not a local shipping option, show it across the board (UPS, USPS, etc.)
-		return true;
-	});
 
 	return (
 		<>
@@ -276,7 +146,7 @@ const Z3StepTwo = ({
 					{hasMultipleStores && (
 						<MultipleStoresNote>
 							<strong>Note:</strong> Your order contains products from multiple
-							stores. Shipping fees include a extra surcharge to handle separate
+							stores. Shipping fees include an extra surcharge to handle separate
 							shipments.
 						</MultipleStoresNote>
 					)}
@@ -290,8 +160,11 @@ const Z3StepTwo = ({
 					</label>
 
 					{/* Display only the filtered shipping options */}
-					{filteredShippingOptions.map((option) => {
-						const finalShippingCost = getFinalShippingCost(option);
+					{shippingUnavailable && (
+						<p role='alert'>Shipping options are unavailable. Please refresh the page and try again.</p>
+					)}
+					{allShippingOptions.map((option) => {
+						const finalShippingCost = option.shippingPrice;
 						return (
 							<ShippingOption key={option._id}>
 								<ShippingLabel>
@@ -300,7 +173,7 @@ const Z3StepTwo = ({
 										name='shippingOption'
 										value={option._id}
 										checked={shipmentChosen._id === option._id}
-										onChange={() => handleLocalShippingOptionChange(option._id)}
+										onChange={handleShippingOptionChange}
 									/>
 									{option.carrierName} - ${finalShippingCost.toFixed(2)}
 								</ShippingLabel>

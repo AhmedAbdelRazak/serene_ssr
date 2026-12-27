@@ -169,12 +169,14 @@ const AdminNavbar = ({
         <Button
           type="primary"
           onClick={toggleCollapsed}
+          aria-label={collapsed ? "Open admin navigation" : "Close admin navigation"}
+          aria-expanded={!collapsed}
           style={{
             marginBottom: 8,
             textAlign: "center",
-            marginLeft: chosenLanguage === "Arabic" ? 200 : 5,
-            marginTop: chosenLanguage === "Arabic" ? 10 : 10,
-            left: collapsed ? "10px" : "220px",
+            marginTop: 10,
+            display: "block",
+            marginInline: "auto",
           }}
         >
           {collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
@@ -242,15 +244,12 @@ const AdminNavbarWrapper = styled.div`
   margin-bottom: 15px;
   background: ${(props) => (props.$collapsed ? "" : "#1e1e2d")};
   top: ${(props) => (props.$collapsed ? "20px" : "69px")} !important;
-  z-index: 20000;
+  z-index: 901;
   overflow: auto;
-  position: absolute;
   padding: 0px !important;
-
-  position: fixed; // Add this line
-  top: 0; // Adjust as needed
-  left: 0; // Since the menu is on the right hand side
-  height: 100vh; // Make it full height
+  position: fixed;
+  left: 0;
+  height: calc(100dvh - 69px);
   width: ${(props) => (props.$collapsed ? "5%" : "15%")} !important;
 
   ul {
@@ -313,24 +312,6 @@ const AdminNavbarWrapper = styled.div`
     background: black !important;
   }
 
-  @media (max-width: 1200px) {
-    width: ${(props) => (props.$collapsed ? "20%" : "35%")} !important;
-
-    ul {
-      display: ${(props) => (props.$collapsed ? "none" : "")};
-      margin-top: 0px !important;
-      top: 0px !important;
-    }
-
-    .ant-menu.ant-menu-dark {
-      /* position: fixed; */
-    }
-
-    button {
-      margin-top: 5px !important;
-    }
-  }
-
   @media (max-width: 1600px) {
     width: ${(props) => (props.$collapsed ? "5%" : "17%")} !important;
 
@@ -344,9 +325,12 @@ const AdminNavbarWrapper = styled.div`
       /* position: fixed; */
     }
 
-    button {
-      margin-top: 5px !important;
-      margin-left: -10px !important;
-    }
+    button { margin-top: 5px !important; }
+  }
+
+  @media (max-width: 1200px) {
+    width: ${(props) => (props.$collapsed ? "56px" : "min(300px, 88vw)")} !important;
+    height: ${(props) => (props.$collapsed ? "52px" : "calc(100dvh - 69px)")};
+    top: ${(props) => (props.$collapsed ? "8px" : "69px")} !important;
   }
 `;

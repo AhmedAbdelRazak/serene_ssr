@@ -7,7 +7,7 @@ import PublicRouterBridge from "@/components/public/PublicRouterBridge";
 import PublicStorefrontShell from "@/components/public/PublicStorefrontShell";
 import Home from "@/legacy_frontend/pages/Home/Home";
 
-export default function HomeRouteClient({ initialRouteData = null }) {
+export default function HomeRouteClient({ initialRouteData = null, children }) {
 	const bootstrapData = useMemo(
 		() =>
 			initialRouteData
@@ -20,9 +20,10 @@ export default function HomeRouteClient({ initialRouteData = null }) {
 		<LegacyRouteBootstrapProvider initialRouteData={bootstrapData}>
 			<CartProvider>
 				<Suspense fallback={null}>
-					<PublicRouterBridge>
+					<PublicRouterBridge staticPath='/'>
 						<PublicStorefrontShell>
 							<Home />
+							{children}
 						</PublicStorefrontShell>
 					</PublicRouterBridge>
 				</Suspense>

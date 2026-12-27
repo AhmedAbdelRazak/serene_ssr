@@ -4,6 +4,7 @@ import React from "react";
 import styled from "styled-components";
 import { Helmet } from "react-helmet-async";
 import { useLegacySeoEnabled } from "../bootstrap/legacySeo";
+import { openTrackingPreferences } from "@/lib/tracking-consent";
 
 const CookiePolicy = () => {
 	const legacySeoEnabled = useLegacySeoEnabled();
@@ -30,12 +31,14 @@ const CookiePolicy = () => {
 				<link rel='canonical' href='https://serenejannat.com/cookie-policy' />
 			</Helmet> : null}
 			<div className='container'>
-				<h1>Cookies Policy</h1>
+				<h1>Cookie Policy</h1>
+				<CookieSettingsButton type='button' onClick={openTrackingPreferences}>
+					Change cookie settings
+				</CookieSettingsButton>
 				<p>
-					This section refers to the cookies and web pages operated by
-					NEXTDAYEGY.COM. Please note that in order to insure the proper
-					functioning of this Website, we sometimes place small data files
-					called cookies on your device.
+					This policy describes the cookies used on SereneJannat.com. We
+					sometimes place small data files called cookies on your device to
+					help the storefront work properly.
 				</p>
 
 				<p>
@@ -53,14 +56,18 @@ const CookiePolicy = () => {
 				</p>
 				<br />
 				<br />
-				<h1>DO WE USE COOKIES AND OTHER TRACKING TECHNOLOGIES?</h1>
+				<h2>Do we use other tracking technologies?</h2>
 				<p>
-					In Short: We may use cookies and other tracking technologies to
-					collect and store your information.
-					<br />
-					<br />
-					We may use cookies and similar tracking technologies (like web beacons
-					and pixels) to access or store information for better user experience.
+					Analytics lets Google Analytics measure visits, products viewed, cart
+					activity and purchases. Marketing lets us use the Meta Pixel to measure
+					ads and show relevant promotions. When you allow both, Google can also
+					use ad click identifiers to connect an ad visit to a purchase. We keep
+					Google ad personalization off.
+				</p>
+				<p>
+					You can change your choices at any time. A Global Privacy Control signal
+					turns off marketing and Google ad measurement. Essential cookies keep
+					your cart and checkout working even if you decline both choices.
 				</p>
 			</div>
 			<br />
@@ -75,10 +82,28 @@ const CookiePolicyWrapper = styled.div`
 	padding-bottom: 50px;
 	min-height: 700px;
 
-	h1 {
+	h1,
+	h2 {
 		font-size: 1.5rem;
 		font-weight: bold;
 		margin-top: 30px;
+	}
+`;
+
+const CookieSettingsButton = styled.button`
+	min-height: 44px;
+	margin: 12px 0;
+	padding: 7px 15px;
+	border: 1px solid var(--serene-border);
+	border-radius: 999px;
+	color: var(--serene-ink);
+	background: var(--serene-surface);
+	font-weight: 700;
+	cursor: pointer;
+
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 3px;
 	}
 `;
 

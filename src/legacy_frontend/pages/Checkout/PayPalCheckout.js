@@ -19,6 +19,8 @@ import {
 	PayPalScriptProvider,
 	usePayPalScriptReducer,
 } from "@paypal/react-paypal-js";
+import { readCheckoutTracking } from "@/lib/commerce-tracking";
+import { trackPaymentInfoAdded, trackPurchaseCompleted } from "./checkoutAnalytics";
 
 const API = process.env.REACT_APP_API_URL;
 const APPLE_PAY_SDK_URL =
@@ -278,7 +280,7 @@ function ApplePayExpressButton({
 						token: event.payment.token,
 						billingContact: event.payment.billingContact,
 					});
-					await captureOrder(paypalOrderId, { redirectOnSuccess: false });
+					await captureOrder(paypalOrderId, { redirectOnSuccess: false, paymentType: "Apple Pay" });
 					session.completePayment(window.ApplePaySession.STATUS_SUCCESS);
 
 					window.setTimeout(() => {
@@ -339,6 +341,7 @@ export default function PayPalCheckout({
 	const [sdkError, setSdkError] = useState("");
 	const [overlay, setOverlay] = useState(false);
 	const invoiceRef = useRef(null);
+	const trackedPaymentMethods = useRef(new Set());
 	const onErrorRef = useRef(onError);
 	const onSuccessRef = useRef(onSuccess);
 
@@ -379,10 +382,11 @@ export default function PayPalCheckout({
 	const createOrder = useCallback(async () => {
 		setOverlay(true);
 		try {
+			const tracking = await readCheckoutTracking();
 			const { paypalOrderId, provisionalInvoice } = await api(
 				"post",
 				"/paypal/create-order",
-				{ orderData, cmid: getCMID() },
+				{ orderData: { ...orderData, tracking }, cmid: getCMID() },
 				authToken
 			);
 			invoiceRef.current = provisionalInvoice;
@@ -402,20 +406,26 @@ export default function PayPalCheckout({
 
 	const captureOrder = useCallback(
 		async (paypalOrderId, options = {}) => {
-			const { redirectOnSuccess = true } = options;
+			const { redirectOnSuccess = true, paymentType = "PayPal" } = options;
 			setOverlay(true);
 			try {
+				if (!trackedPaymentMethods.current.has(paypalOrderId)) {
+					trackedPaymentMethods.current.add(paypalOrderId);
+					trackPaymentInfoAdded({ order: orderData, eventId: `payment-info-${paypalOrderId}`, paymentType });
+				}
+				const tracking = await readCheckoutTracking();
 				const result = await api(
 					"post",
 					"/paypal/capture-order",
 					{
 						paypalOrderId,
-						orderData,
+						orderData: { ...orderData, tracking },
 						cmid: getCMID(),
 						provisionalInvoice: invoiceRef.current,
 					},
 					authToken
 				);
+				await trackPurchaseCompleted(result?.trackingPurchase);
 				await onSuccessRef.current?.(result?.order || null);
 				if (redirectOnSuccess) {
 					window.location.href = "/dashboard";
@@ -527,7 +537,7 @@ export default function PayPalCheckout({
 						fundingSource='card'
 						style={{ layout: "vertical", label: "pay", height: 44 }}
 						createOrder={createOrder}
-						onApprove={({ orderID }) => captureOrder(orderID)}
+						onApprove={({ orderID }) => captureOrder(orderID, { paymentType: "Card" })}
 						onError={(error) => {
 							console.error("PayPal card error:", error);
 							onErrorRef.current?.(

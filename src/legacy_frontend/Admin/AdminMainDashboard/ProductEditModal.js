@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from "react";
-import { Modal, Input, Button, Select, Divider } from "antd";
+import { Modal, Input, Button, Select, Divider, message } from "antd";
 import { getProducts, getColors, updatingAnOrder } from "../apiAdmin";
 import { isAuthenticated } from "../../auth";
-import { toast } from "react-toastify";
 import { FiTrash2, FiPlusSquare, FiRefreshCw } from "react-icons/fi";
 
 const { Option } = Select;
@@ -13,10 +12,9 @@ const ProductEditModal = ({
 	order,
 	onCancel,
 	onUpdate,
-	setIsVisible,
-	setIsVisibleMain,
 }) => {
-	const [action, setAction] = useState("");
+	const [action, setAction] = useState(product.productId ? undefined : "addProduct");
+	const [saving, setSaving] = useState(false);
 	const [quantity, setQuantity] = useState(0);
 	const [newProductId, setNewProductId] = useState("");
 	const [allProducts, setAllProducts] = useState([]);
@@ -31,15 +29,15 @@ const ProductEditModal = ({
 
 	useEffect(() => {
 		getProducts().then((data) => {
-			if (data.error) {
-				console.log(data.error);
+			if (!Array.isArray(data)) {
+				message.error("Could not load product options.");
 			} else {
 				setAllProducts(data);
 			}
 		});
 		getColors().then((data) => {
-			if (data.error) {
-				console.log(data.error);
+			if (!Array.isArray(data)) {
+				message.error("Could not load product options.");
 			} else {
 				setAllColors(data);
 			}
@@ -84,10 +82,19 @@ const ProductEditModal = ({
 	}, [newProductId, chosenAttributes, allProducts]);
 
 	const handleSubmit = async () => {
+		if (saving || !action) return;
+		if (["addUnits", "addProduct"].includes(action) && (!Number.isSafeInteger(quantity) || quantity < 1)) {
+			return message.error("Enter a positive whole number of units.");
+		}
+		if (["addProduct", "exchange"].includes(action) && !newProductId) {
+			return message.error("Select a product first.");
+		}
+		setSaving(true);
 		try {
+			let saved;
 			let productData = {
 				productId: product.productId,
-				ordered_quantity: quantity,
+				ordered_quantity: product.ordered_quantity,
 				chosenAttributes: product.chosenAttributes,
 				price: product.price,
 				image: product.image,
@@ -101,14 +108,12 @@ const ProductEditModal = ({
 			};
 
 			if (action === "remove") {
-				await updatingAnOrder(order._id, user._id, token, {
-					order,
+				saved = await updatingAnOrder(order._id, user._id, token, {
 					updateType: "remove",
 					product: productData,
 				});
 			} else if (action === "addUnits") {
-				await updatingAnOrder(order._id, user._id, token, {
-					order,
+				saved = await updatingAnOrder(order._id, user._id, token, {
 					updateType: "addUnits",
 					product: { ...productData, added_quantity: quantity },
 				});
@@ -121,6 +126,7 @@ const ProductEditModal = ({
 							attr.color === chosenAttributes.color &&
 							attr.size === chosenAttributes.size
 					);
+					if (!chosenAttribute) return message.error("Select an available color and size.");
 					const image =
 						newProduct.productAttributes
 							.filter((attr) => attr.color === chosenAttributes.color)
@@ -146,8 +152,7 @@ const ProductEditModal = ({
 						image: newProduct.thumbnailImage[0].images[0].url,
 					};
 				}
-				await updatingAnOrder(order._id, user._id, token, {
-					order,
+				saved = await updatingAnOrder(order._id, user._id, token, {
 					updateType: "addProduct",
 					product: newProdData,
 				});
@@ -160,6 +165,7 @@ const ProductEditModal = ({
 							attr.color === chosenAttributes.color &&
 							attr.size === chosenAttributes.size
 					);
+					if (!chosenAttribute) return message.error("Select an available color and size.");
 					const image =
 						newProduct.productAttributes
 							.filter((attr) => attr.color === chosenAttributes.color)
@@ -185,8 +191,7 @@ const ProductEditModal = ({
 						image: newProduct.thumbnailImage[0].images[0].url,
 					};
 				}
-				await updatingAnOrder(order._id, user._id, token, {
-					order,
+				saved = await updatingAnOrder(order._id, user._id, token, {
 					updateType: "exchange",
 					product: {
 						oldProduct: productData,
@@ -195,12 +200,12 @@ const ProductEditModal = ({
 				});
 			}
 
-			toast.success("Order Successfully Updated");
-			setIsVisible(false);
-			setIsVisibleMain(false);
+			onUpdate(saved);
+			message.success("Order updated.");
 		} catch (error) {
-			console.error("Error updating order:", error);
-			toast.error("Failed to update order");
+			message.error(error.message || "Could not update this order.");
+		} finally {
+			setSaving(false);
 		}
 	};
 
@@ -227,12 +232,12 @@ const ProductEditModal = ({
 		<Modal
 			title='Edit Product'
 			open={isVisible}
-			onCancel={onCancel}
+			onCancel={saving ? undefined : onCancel}
 			footer={[
-				<Button key='cancel' onClick={onCancel}>
+				<Button key='cancel' disabled={saving} onClick={onCancel}>
 					Cancel
 				</Button>,
-				<Button key='submit' type='primary' onClick={handleSubmit}>
+				<Button key='submit' type='primary' loading={saving} disabled={!action} onClick={handleSubmit}>
 					Save
 				</Button>,
 			]}
@@ -244,6 +249,7 @@ const ProductEditModal = ({
 			<Select
 				placeholder='Select Action'
 				value={action}
+				disabled={!product.productId}
 				onChange={setAction}
 				style={{ width: "100%", marginBottom: "10px" }}
 			>
@@ -294,7 +300,7 @@ const ProductEditModal = ({
 						showSearch
 						placeholder='Select Product'
 						value={newProductId}
-						onChange={setNewProductId}
+						onChange={(id) => { setNewProductId(id); setChosenAttributes({}); }}
 						style={{ width: "100%", marginBottom: "10px" }}
 						filterOption={(input, option) =>
 							option.children.toLowerCase().includes(input.toLowerCase())
@@ -356,13 +362,13 @@ const ProductEditModal = ({
 								</>
 							)}
 
-							<Input
+							{action === "addProduct" && <Input
 								placeholder='Enter Quantity'
 								type='number'
 								value={quantity}
 								onChange={(e) => setQuantity(Number(e.target.value))}
 								style={{ marginBottom: "10px" }}
-							/>
+							/>}
 						</>
 					)}
 				</>

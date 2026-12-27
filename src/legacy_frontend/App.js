@@ -22,29 +22,11 @@ const ToastContainer = lazy(() =>
 const NavbarBottom = lazy(() => import("./NavbarUpdate/NavbarBottom"));
 const Footer = lazy(() => import("./Footer"));
 
-const GA_MEASUREMENT_ID =
-	process.env.NEXT_PUBLIC_GOOGLE_ANALYTICS_MEASUREMENTID ||
-	process.env.REACT_APP_GOOGLE_ANALYTICS_MEASUREMENTID ||
-	"";
-const FB_PIXEL_ID =
-	process.env.NEXT_PUBLIC_FACEBOOK_PIXEL_ID ||
-	process.env.REACT_APP_FACEBOOK_PIXEL_ID ||
-	"";
 const BOOTSTRAP_LINK_ID = "serene-bootstrap-css";
 const BOOTSTRAP_HREF =
 	"https://stackpath.bootstrapcdn.com/bootstrap/4.3.1/css/bootstrap.min.css";
 const BOOTSTRAP_INTEGRITY =
 	"sha384-ggOyR0iXCbMQv3Xipma34MD+dH/1fQ784/j6cY/iJTQUOhcWr7x9JvoRxT2MZw1T";
-
-const loadScriptOnce = (id, src) => {
-	if (typeof window === "undefined" || !src) return;
-	if (document.getElementById(id)) return;
-	const script = document.createElement("script");
-	script.id = id;
-	script.src = src;
-	script.async = true;
-	document.head.appendChild(script);
-};
 
 const ensureBootstrapStylesheet = () => {
 	if (typeof window === "undefined" || typeof document === "undefined") return;
@@ -56,69 +38,6 @@ const ensureBootstrapStylesheet = () => {
 	link.integrity = BOOTSTRAP_INTEGRITY;
 	link.crossOrigin = "anonymous";
 	document.head.appendChild(link);
-};
-
-const ensureLegacyTrackers = () => {
-	if (typeof window === "undefined") return;
-	if (window.__sereneLegacyTrackersReady) return;
-
-	if (GA_MEASUREMENT_ID) {
-		window.dataLayer = window.dataLayer || [];
-		window.gtag =
-			window.gtag ||
-			function gtag() {
-				window.dataLayer.push(arguments);
-			};
-		window.gtag("js", new Date());
-		window.gtag("config", GA_MEASUREMENT_ID, { send_page_view: false });
-		loadScriptOnce(
-			"serene-ga-script",
-			`https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`
-		);
-	}
-
-	if (FB_PIXEL_ID) {
-		// Keep fbq behavior compatible with Pixel queueing.
-		(function initFacebookPixel(f, b, e, v, n, t, s) {
-			if (f.fbq) return;
-			n = f.fbq = function fbqShim() {
-				if (n.callMethod) {
-					n.callMethod.apply(n, arguments);
-				} else {
-					n.queue.push(arguments);
-				}
-			};
-			if (!f._fbq) f._fbq = n;
-			n.push = n;
-			n.loaded = true;
-			n.version = "2.0";
-			n.queue = [];
-			t = b.createElement(e);
-			t.async = true;
-			t.src = v;
-			t.id = "serene-fb-pixel-script";
-			s = b.getElementsByTagName(e)[0];
-			s.parentNode.insertBefore(t, s);
-		})(
-			window,
-			document,
-			"script",
-			"https://connect.facebook.net/en_US/fbevents.js"
-		);
-		window.fbq("init", FB_PIXEL_ID);
-	}
-
-	window.__sereneLegacyTrackersReady = true;
-};
-
-const trackLegacyPageView = (pagePath = "/") => {
-	if (typeof window === "undefined") return;
-	if (GA_MEASUREMENT_ID && typeof window.gtag === "function") {
-		window.gtag("event", "page_view", { page_path: pagePath });
-	}
-	if (FB_PIXEL_ID && typeof window.fbq === "function") {
-		window.fbq("track", "PageView");
-	}
 };
 
 const SellerDashboardMain = lazy(
@@ -234,40 +153,6 @@ const AppContent = () => {
 		window.scrollTo({ top: 0, left: 0, behavior: "auto" });
 		return undefined;
 	}, [location.pathname]);
-
-	// Initialize trackers once for legacy routes
-	useEffect(() => {
-		if (typeof window === "undefined") return undefined;
-		let initialized = false;
-		const initTrackers = () => {
-			if (initialized) return;
-			initialized = true;
-			ensureLegacyTrackers();
-			const pagePath = `${window.location.pathname || "/"}${window.location.search || ""}`;
-			trackLegacyPageView(pagePath);
-		};
-
-		window.addEventListener("pointerdown", initTrackers, {
-			once: true,
-			passive: true,
-		});
-		window.addEventListener("keydown", initTrackers, {
-			once: true,
-			passive: true,
-		});
-		window.addEventListener("touchstart", initTrackers, {
-			once: true,
-			passive: true,
-		});
-
-		const timeoutId = window.setTimeout(initTrackers, 8000);
-		return () => {
-			window.clearTimeout(timeoutId);
-			window.removeEventListener("pointerdown", initTrackers);
-			window.removeEventListener("keydown", initTrackers);
-			window.removeEventListener("touchstart", initTrackers);
-		};
-	}, []);
 
 	// Defer Toastify CSS so it does not block initial paint on the homepage.
 	useEffect(() => {
@@ -431,13 +316,6 @@ const AppContent = () => {
 			window.removeEventListener("scroll", revealFooter);
 		};
 	}, [location.pathname, shouldHideLayout]);
-
-	// Track page view on route change
-	useEffect(() => {
-		const pagePath = `${location.pathname || "/"}${location.search || ""}`;
-		if (!window.__sereneLegacyTrackersReady) return;
-		trackLegacyPageView(pagePath);
-	}, [location.pathname, location.search]);
 
 	// Route-aware bootstrap loading:
 	// - Skip immediate load on homepage for better PSI.
@@ -615,7 +493,7 @@ const AppContent = () => {
 
 					{/* Admin Routes */}
 					<AdminRoute
-						path='/admin/dashboard'
+						path={["/admin", "/admin/dashboard"]}
 						exact
 						component={AdminDashboard}
 					/>

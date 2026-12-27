@@ -1,58 +1,17 @@
-﻿import React, { useEffect, useState } from "react";
+﻿import React from "react";
 import styled from "styled-components";
-import { useLocation } from "react-router-dom";
 import { Helmet } from "react-helmet-async";
 import { useCartContext } from "../../cart_context";
 import { useLegacySeoEnabled } from "../../bootstrap/legacySeo";
+import { getCloudinaryOptimizedUrl, resolveImageUrl } from "../../utils/image";
 
 const About = () => {
-	const [cleanedDescription, setCleanedDescription] = useState("");
-	const [plainDescription, setPlainDescription] = useState("");
-	const location = useLocation();
-
 	const { websiteSetup } = useCartContext();
 	const legacySeoEnabled = useLegacySeoEnabled();
 
-	// (1) Cloudinary Transform Helper
-	//     If the URL isn't Cloudinary, return original.
-	//     Otherwise, inserts f_auto,q_auto,w_{width}.
-	const getCloudinaryOptimizedUrl = (url, { width = 1028 } = {}) => {
-		if (!url || !url.includes("res.cloudinary.com")) {
-			return url; // Not a Cloudinary URL
-		}
-
-		// If we've already inserted something like f_auto,q_auto, skip
-		if (url.includes("f_auto") || url.includes("q_auto")) {
-			return url;
-		}
-
-		// Split at '/upload/' to insert transformations
-		const parts = url.split("/upload/");
-		if (parts.length !== 2) {
-			return url; // Can't parse, return original
-		}
-
-		// Build transformation string, e.g. f_auto,q_auto,w_1028
-		const transform = `f_auto,q_auto,w_${width}`;
-
-		// Reconstruct URL
-		return `${parts[0]}/upload/${transform}/${parts[1]}`;
-	};
-
-	// On mount, clean the aboutUsBanner paragraph
-	useEffect(() => {
-		if (websiteSetup?.aboutUsBanner?.paragraph) {
-			const cleanedDesc = websiteSetup.aboutUsBanner.paragraph.replace(
-				/<br>/g,
-				""
-			);
-			setCleanedDescription(cleanedDesc);
-
-			// Remove HTML tags for meta descriptions
-			const plainTextDescription = cleanedDesc.replace(/<[^>]+>/g, "");
-			setPlainDescription(plainTextDescription);
-		}
-	}, [websiteSetup]);
+	const cleanedDescription = (websiteSetup?.aboutUsBanner?.paragraph || "").replace(/<br>/g, "");
+	const plainDescription = cleanedDescription.replace(/<[^>]+>/g, "");
+	const bannerUrl = resolveImageUrl(websiteSetup?.aboutUsBanner);
 
 	return (
 		<AboutPageWrapper className='container'>
@@ -100,17 +59,16 @@ const About = () => {
 
 					<div className='my-4'>
 						<ImageWrapper>
-							{websiteSetup?.aboutUsBanner?.url ? (
-								// (2) Use Cloudinary optimization for banner image
+							{bannerUrl ? (
 								<img
 									src={getCloudinaryOptimizedUrl(
-										websiteSetup.aboutUsBanner.url,
+										bannerUrl,
 										{
 											width: 1028,
 										}
 									)}
 									decoding='async'
-									alt='Powered By infinite-apps.com'
+									alt=''
 									style={{
 										marginTop: "0px",
 										objectFit: "cover",
@@ -120,7 +78,7 @@ const About = () => {
 							) : (
 								<img
 									decoding='async'
-									alt='Powered By infinite-apps.com'
+									alt=''
 									style={{
 										marginTop: "0px",
 										objectFit: "cover",

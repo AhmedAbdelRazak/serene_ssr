@@ -5,9 +5,12 @@ import React, {
 	useEffect,
 	useMemo,
 	useReducer,
+	useRef,
 	useState,
 } from "react";
 import reducer from "./cart_reducer";
+import { buildCartCommerceItem } from "@/lib/commerce-item";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
 import {
 	ADD_TO_CART,
 	REMOVE_CART_ITEM,
@@ -97,6 +100,17 @@ const normalizeWebsiteSetup = (websiteSetup) => {
 
 const CartContext = React.createContext();
 
+function getCartItemQuantities(cart) {
+	const items = new Map();
+	for (const entry of cart) {
+		const item = buildCartCommerceItem(entry);
+		if (!item) continue;
+		const quantity = item.quantity + (items.get(item.item_id)?.quantity || 0);
+		items.set(item.item_id, { ...item, quantity });
+	}
+	return items;
+}
+
 export const CartProvider = ({ children }) => {
 	const routeBootstrap = useLegacyRouteBootstrap();
 	const initialWebsiteSetup = routeBootstrap?.websiteSetup || null;
@@ -109,6 +123,29 @@ export const CartProvider = ({ children }) => {
 			websiteSetup: websiteSetup || initialState.websiteSetup,
 		})
 	);
+	const previousCart = useRef(state.cart);
+	const pendingCartEvents = useRef(new Set());
+	useEffect(() => {
+		const before = previousCart.current;
+		previousCart.current = state.cart;
+		const names = Array.from(pendingCartEvents.current);
+		pendingCartEvents.current.clear();
+		if (!hasHydratedCart || !names.length) return;
+		const previous = getCartItemQuantities(before);
+		const next = getCartItemQuantities(state.cart);
+		for (const name of names) {
+			const [larger, smaller] = name === "add_to_cart" ? [next, previous] : [previous, next];
+			const items = Array.from(larger.values()).map((item) => ({
+				...item,
+				quantity: item.quantity - (smaller.get(item.item_id)?.quantity || 0),
+			})).filter(({ quantity }) => quantity > 0);
+			if (items.length) void trackCommerceEvent({
+				name,
+				items,
+				value: items.reduce((sum, item) => sum + item.price * item.quantity, 0),
+			});
+		}
+	}, [hasHydratedCart, state.cart]);
 
 	// ------------------------------------
 	// 1) Existing Cart Logic (unchanged)
@@ -144,6 +181,7 @@ export const CartProvider = ({ children }) => {
 		chosenProductAttributes,
 		customDesign // <-- new optional parameter
 	) => {
+		pendingCartEvents.current.add("add_to_cart");
 		dispatch({
 			type: ADD_TO_CART,
 			payload: {
@@ -185,11 +223,13 @@ export const CartProvider = ({ children }) => {
 		await Promise.allSettled(
 			itemsToRemove.map((item) => cleanupPreviewForCartItem(item))
 		);
+		pendingCartEvents.current.add("remove_from_cart");
 		dispatch({ type: REMOVE_CART_ITEM, payload: { id, size, color } });
 	}, [cleanupPreviewForCartItem, state.cart]);
 
 	// toggle amount
 	const toggleAmount = useCallback((id, value, chosenAttribute, newMax) => {
+		pendingCartEvents.current.add(value === "inc" ? "add_to_cart" : "remove_from_cart");
 		dispatch({
 			type: TOGGLE_CART_ITEM_AMOUNT,
 			payload: { id, value, chosenAttribute, newMax },

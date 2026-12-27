@@ -1,27 +1,13 @@
-import React, { useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useRef } from "react";
+import {
+	buildNextImageSrcSet,
+	buildNextImageUrl,
+	getStoreAssetUrl,
+} from "../utils/image";
 
 const DEFAULT_WIDTHS = [240, 360, 480, 600, 800, 1200];
-const NEXT_IMAGE_QUALITY = 75;
 const ENABLE_NEXT_IMAGE_PROXY =
 	process.env.NEXT_PUBLIC_ENABLE_NEXT_IMAGE_PROXY === "true";
-const NEXT_IMAGE_WIDTHS = [
-	16,
-	32,
-	48,
-	64,
-	96,
-	128,
-	256,
-	384,
-	640,
-	750,
-	828,
-	1080,
-	1200,
-	1920,
-	2048,
-	3840,
-];
 
 const toAbsoluteUrl = (url) => {
 	if (!url) return "";
@@ -92,22 +78,6 @@ const buildCloudinaryUrl = (url, width, format) => {
 	return `${prefix}/upload/${newParts.join("/")}`;
 };
 
-const buildNextImageUrl = (url, width) => {
-	const encodedUrl = encodeURIComponent(toAbsoluteUrl(url));
-	const safeWidth =
-		NEXT_IMAGE_WIDTHS.find((candidate) => candidate >= Number(width || 0)) ||
-		NEXT_IMAGE_WIDTHS[NEXT_IMAGE_WIDTHS.length - 1];
-	return `/_next/image?url=${encodedUrl}&w=${safeWidth}&q=${NEXT_IMAGE_QUALITY}`;
-};
-
-const getSrcSetWidth = (width, { useFetch = false } = {}) => {
-	if (!useFetch) return width;
-	return (
-		NEXT_IMAGE_WIDTHS.find((candidate) => candidate >= Number(width || 0)) ||
-		NEXT_IMAGE_WIDTHS[NEXT_IMAGE_WIDTHS.length - 1]
-	);
-};
-
 const buildOptimizedUrl = (url, width, format, { useFetch = true } = {}) => {
 	if (!url) return "";
 	const normalizedUrl = toAbsoluteUrl(url);
@@ -120,9 +90,9 @@ const buildOptimizedUrl = (url, width, format, { useFetch = true } = {}) => {
 	return buildNextImageUrl(normalizedUrl, width);
 };
 
-const buildSrcSet = (url, widths, format, options = {}) =>
-	Array.from(new Set(widths.map((width) => getSrcSetWidth(width, options))))
-		.map((width) => `${buildOptimizedUrl(url, width, format, options)} ${width}w`)
+const buildSrcSet = (url, widths, format) =>
+	widths
+		.map((width) => `${buildCloudinaryUrl(url, width, format)} ${width}w`)
 		.join(", ");
 
 const OptimizedImage = ({
@@ -140,13 +110,15 @@ const OptimizedImage = ({
 	enableFetchOptimization = false,
 	...imgProps
 }) => {
+	const imageRef = useRef(null);
 	const baseSrc = src || fallbackSrc || "";
+	const storeAsset = getStoreAssetUrl(baseSrc);
 	const fallback = toAbsoluteUrl(fallbackSrc || baseSrc);
 	const safeWidths = Array.isArray(widths) && widths.length ? widths : DEFAULT_WIDTHS;
 	const primaryWidth = safeWidths[0] || 480;
 	const origin =
 		typeof window !== "undefined" ? window.location.origin : "";
-	const normalizedSrc = toAbsoluteUrl(baseSrc);
+	const normalizedSrc = storeAsset || toAbsoluteUrl(baseSrc);
 	const isCloudinarySource = isCloudinaryUrl(normalizedSrc);
 	let isSameSite = false;
 
@@ -160,15 +132,18 @@ const OptimizedImage = ({
 		}
 	}
 
+	const optimizeStoreAsset = Boolean(
+		sizes && storeAsset && /\.(avif|gif|jpe?g|png|webp)(?:[?#]|$)/i.test(storeAsset),
+	);
 	const useFetch =
-		ENABLE_NEXT_IMAGE_PROXY &&
-		enableFetchOptimization &&
-		!isSameSite &&
-		!isCloudinarySource;
-	const shouldUseResponsiveSources = useFetch || isCloudinarySource;
+		optimizeStoreAsset ||
+		(ENABLE_NEXT_IMAGE_PROXY &&
+			enableFetchOptimization &&
+			!isSameSite &&
+			!isCloudinarySource);
 
 	const { srcSet, webpSrcSet, resolvedSrc, resolvedFallback } = useMemo(() => {
-		if (!baseSrc) {
+		if (!normalizedSrc) {
 			return {
 				srcSet: "",
 				webpSrcSet: "",
@@ -177,38 +152,42 @@ const OptimizedImage = ({
 			};
 		}
 
-		const resolved = buildOptimizedUrl(baseSrc, primaryWidth, "auto", {
+		const resolved = buildOptimizedUrl(normalizedSrc, primaryWidth, "auto", {
 			useFetch,
 		});
 		const optimizedFallback = !useFetch && fallback
 			? buildOptimizedUrl(fallback, primaryWidth, "auto", { useFetch })
 			: "";
 		return {
-			srcSet: shouldUseResponsiveSources
-				? buildSrcSet(baseSrc, safeWidths, "auto", { useFetch })
-				: "",
-			webpSrcSet: shouldUseResponsiveSources && !useFetch
-				? buildSrcSet(baseSrc, safeWidths, "webp", { useFetch })
+			srcSet: useFetch
+				? buildNextImageSrcSet(normalizedSrc, safeWidths)
+				: isCloudinarySource
+					? buildSrcSet(normalizedSrc, safeWidths, "auto")
+					: "",
+			webpSrcSet: isCloudinarySource
+				? buildSrcSet(normalizedSrc, safeWidths, "webp")
 				: "",
 			resolvedSrc: resolved || optimizedFallback || fallback,
-			resolvedFallback: useFetch ? fallback : optimizedFallback || fallback,
+			resolvedFallback: useFetch
+				? storeAsset || fallback
+				: optimizedFallback || fallback,
 		};
 	}, [
-		baseSrc,
 		fallback,
+		isCloudinarySource,
+		normalizedSrc,
 		primaryWidth,
 		safeWidths,
-		shouldUseResponsiveSources,
+		storeAsset,
 		useFetch,
 	]);
 
-	if (!baseSrc) {
-		return null;
-	}
-
-	const handleError = (event) => {
-		const img = event.currentTarget;
-		if (!resolvedFallback || img.dataset.fallbackApplied === "true") {
+	const applyFallback = useCallback((img) => {
+		if (!resolvedFallback) return;
+		if (img.dataset.fallbackApplied === "true") {
+			if (optimizeStoreAsset && fallback !== resolvedFallback && img.src !== fallback) {
+				img.src = fallback;
+			}
 			return;
 		}
 		img.dataset.fallbackApplied = "true";
@@ -220,12 +199,27 @@ const OptimizedImage = ({
 			});
 		}
 		img.src = resolvedFallback;
-	};
+	}, [fallback, optimizeStoreAsset, resolvedFallback]);
+
+	useEffect(() => {
+		const img = imageRef.current;
+		if (img?.complete && !img.naturalWidth) {
+			applyFallback(img);
+		}
+	}, [applyFallback, normalizedSrc]);
+
+	if (!baseSrc) {
+		return null;
+	}
+
+	const handleError = (event) => applyFallback(event.currentTarget);
 
 	if (!webpSrcSet) {
 		return (
 			<img
 				{...imgProps}
+				key={normalizedSrc}
+				ref={imageRef}
 				src={resolvedSrc || resolvedFallback || fallback}
 				srcSet={srcSet || undefined}
 				sizes={srcSet ? sizes : undefined}
@@ -243,11 +237,12 @@ const OptimizedImage = ({
 	}
 
 	return (
-		<picture style={{ display: "block" }}>
+		<picture key={normalizedSrc} style={{ display: "block" }}>
 			<source type='image/webp' srcSet={webpSrcSet} sizes={sizes} />
 			<source type='image/jpeg' srcSet={srcSet} sizes={sizes} />
 			<img
 				{...imgProps}
+				ref={imageRef}
 				src={resolvedSrc || resolvedFallback || fallback}
 				alt={alt}
 				className={className}

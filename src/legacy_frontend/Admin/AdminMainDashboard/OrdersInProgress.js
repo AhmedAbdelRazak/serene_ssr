@@ -1,66 +1,21 @@
-import React, { useEffect, useState, useCallback } from "react";
-import { Table, Card, Row, Col, Modal } from "antd";
+import React, { useState } from "react";
+import { Alert, Button, Table, Card, Row, Col, Modal } from "antd";
+import { paymentLabel } from "../adminOrders.mjs";
+import useAdminOrders from "./useAdminOrders";
 import styled from "styled-components";
 import CountUp from "react-countup";
-import { getListOfOrdersAggregated } from "../apiAdmin";
-import { isAuthenticated } from "../../auth";
 import { EyeOutlined } from "@ant-design/icons";
 
-const OrdersInProgress = ({ showModal }) => {
-	const [data, setData] = useState([]);
-	const [totalOrders, setTotalOrders] = useState(0);
-	const [totalQuantity, setTotalQuantity] = useState(0);
-	const [totalAmount, setTotalAmount] = useState(0);
-	const [loading, setLoading] = useState(false);
+const OrdersInProgress = ({ showModal, revision }) => {
 	const [expandedRowKeys, setExpandedRowKeys] = useState([]);
 	const [modalImage, setModalImage] = useState(null);
-
-	const { user, token } = isAuthenticated();
-
-	const fetchOrders = useCallback(async () => {
-		setLoading(true);
-
-		const page = 1;
-		const records = 50;
-		// For "open" orders, we keep start/end as null in your API
-		const startDate = null;
-		const endDate = null;
-		const status = "open";
-		const userId = user._id;
-
-		try {
-			const response = await getListOfOrdersAggregated(
-				token,
-				page,
-				records,
-				startDate,
-				endDate,
-				status,
-				userId
-			);
-			if (response && response.orders) {
-				setData(response.orders);
-				setTotalOrders(response.totalRecords);
-				setTotalQuantity(
-					response.orders.reduce((acc, order) => acc + order.totalOrderQty, 0)
-				);
-				setTotalAmount(
-					response.orders.reduce(
-						(acc, order) => acc + order.totalAmountAfterDiscount,
-						0
-					)
-				);
-			}
-		} catch (error) {
-			console.error("Error fetching orders:", error);
-		} finally {
-			setLoading(false);
-		}
-	}, [user._id, token]);
-
-	useEffect(() => {
-		fetchOrders();
-	}, [fetchOrders, showModal]);
+	const {
+		data, totalOrders, totalQuantity, totalAmount, loading, error, refresh,
+		pagination, handleTableChange,
+	} = useAdminOrders({
+		status: "open",
+		revision,
+	});
 
 	const getDisplayImage = (product) => {
 		if (product.image && product.image.length > 0) {
@@ -78,8 +33,8 @@ const OrdersInProgress = ({ showModal }) => {
 
 	const expandedRowRender = (record) => {
 		const products = [
-			...record.productsNoVariable,
-			...record.chosenProductQtyWithVariables,
+			...(record.productsNoVariable || []),
+			...(record.chosenProductQtyWithVariables || []),
 		];
 
 		return (
@@ -171,7 +126,7 @@ const OrdersInProgress = ({ showModal }) => {
 			title: "#",
 			dataIndex: "index",
 			key: "index",
-			render: (_, __, index) => index + 1,
+			render: (_, __, index) => (pagination.current - 1) * pagination.pageSize + index + 1,
 			width: 50,
 		},
 		{
@@ -203,7 +158,13 @@ const OrdersInProgress = ({ showModal }) => {
 			dataIndex: "status",
 			key: "status",
 			width: 100,
-			render: (text) => text.charAt(0).toUpperCase() + text.slice(1),
+			render: (text) => text || "Unknown",
+		},
+		{
+			title: "Payment",
+			key: "payment",
+			width: 115,
+			render: (_, order) => paymentLabel(order),
 		},
 		{
 			title: "Invoice #",
@@ -265,6 +226,7 @@ const OrdersInProgress = ({ showModal }) => {
 		{
 			title: "Order Details",
 			key: "details",
+			fixed: "right",
 			width: 120,
 			render: (_, record) => (
 				<DetailsLink onClick={() => showModal(record)}>
@@ -339,6 +301,11 @@ const OrdersInProgress = ({ showModal }) => {
 				</Col>
 			</Row>
 
+			{error && (
+				<Alert type='error' showIcon message={error}
+					action={<a href='/signin'>Sign in</a>} />
+			)}
+			<Button onClick={refresh} loading={loading}>Refresh orders</Button>
 			<Table
 				columns={columns}
 				dataSource={data}
@@ -350,6 +317,8 @@ const OrdersInProgress = ({ showModal }) => {
 				}}
 				rowKey={(record) => record._id}
 				style={{ marginTop: 16 }}
+				pagination={{ ...pagination, showSizeChanger: true }}
+				onChange={handleTableChange}
 				scroll={{ x: 900 }}
 			/>
 

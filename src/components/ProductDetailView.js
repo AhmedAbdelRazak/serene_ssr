@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { trackConversionEvent } from "@/lib/tracking-client";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
 
 export default function ProductDetailView({
 	productId,
@@ -43,10 +43,9 @@ export default function ProductDetailView({
 					<button
 						type='button'
 						onClick={() =>
-							trackConversionEvent({
-								eventName: "PreviewDesign",
-								contentIds: [productId],
-								value: Number(price || 0),
+							trackCommerceEvent({
+								name: "preview_design_click",
+								items: [{ item_id: productId, item_name: title, price: Number(price || 0), quantity: 1 }],
 							})
 						}
 					>
@@ -55,13 +54,6 @@ export default function ProductDetailView({
 					<button
 						type='button'
 						className='btn-primary'
-						onClick={() =>
-							trackConversionEvent({
-								eventName: "AddToCart",
-								contentIds: [productId],
-								value: Number(price || 0),
-							})
-						}
 					>
 						Add to Cart
 					</button>

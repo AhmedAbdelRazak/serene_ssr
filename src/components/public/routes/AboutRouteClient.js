@@ -5,7 +5,7 @@ import About from "@/legacy_frontend/pages/About/About";
 
 export default function AboutRouteClient({ initialRouteData = null }) {
 	return (
-		<PublicPageFrame routePath='/about' initialRouteData={initialRouteData}>
+		<PublicPageFrame routePath='/about' staticRoute initialRouteData={initialRouteData}>
 			<About />
 		</PublicPageFrame>
 	);

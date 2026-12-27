@@ -1,4 +1,5 @@
 import "./globals.css";
+import "./fonts.css";
 import "@/legacy_frontend/App.css";
 import ChromeShell from "@/components/layout/ChromeShell";
 import StyledComponentsRegistry from "@/components/layout/StyledComponentsRegistry";
@@ -6,9 +7,6 @@ import AntdCompatProvider from "@/components/providers/AntdCompatProvider";
 import ClientTelemetry from "@/components/perf/ClientTelemetry";
 import JsonLd from "@/components/seo/JsonLd";
 import { createMetadata, organizationSchema } from "@/lib/seo";
-
-const GLOBAL_FONT_STYLESHEET =
-	"https://fonts.googleapis.com/css2?family=Montserrat:wght@400;700&family=Allison&display=swap";
 
 export const metadata = createMetadata({
 	title: "Serene Jannat | Harmonious Glow, Natural Bliss",
@@ -35,24 +33,12 @@ export default function RootLayout({ children }) {
 		<html lang='en'>
 			<head>
 				<link
-					rel='preconnect'
-					href='https://res.cloudinary.com'
+					rel='preload'
+					as='font'
+					href='/fonts/montserrat-v31-latin.woff2'
+					type='font/woff2'
 					crossOrigin='anonymous'
 				/>
-				<link rel='preconnect' href='https://fonts.gstatic.com' crossOrigin='anonymous' />
-				<link
-					rel='preload'
-					as='style'
-					href={GLOBAL_FONT_STYLESHEET}
-				/>
-				<link
-					rel='stylesheet'
-					href={GLOBAL_FONT_STYLESHEET}
-					media='all'
-				/>
-				<noscript>
-					<link rel='stylesheet' href={GLOBAL_FONT_STYLESHEET} />
-				</noscript>
 				<script
 					dangerouslySetInnerHTML={{
 						__html: `

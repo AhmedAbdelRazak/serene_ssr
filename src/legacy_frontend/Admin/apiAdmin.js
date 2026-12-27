@@ -2,6 +2,7 @@
 
 import axios from "axios";
 import { fetchJson } from "../utils/http";
+import { readOrderResponse } from "./adminOrders.mjs";
 
 /**Gender */
 export const createGender = (userId, token, gender) => {
@@ -1634,18 +1635,14 @@ export const getListOfOrdersAggregated = (
         Authorization: `Bearer ${token}`,
       },
     },
-  )
-    .then((r) => r.json())
-    .catch(console.error);
+  ).then((response) => readOrderResponse(response));
 };
 
 export const updatingAnOrder = (
   orderId,
   userId,
   token,
-  order,
-  updateType,
-  productData,
+  changes,
 ) => {
   return fetch(
     `${process.env.REACT_APP_API_URL}/single-order/${orderId}/${userId}`,
@@ -1656,13 +1653,9 @@ export const updatingAnOrder = (
         Accept: "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify(order, updateType, productData),
+      body: JSON.stringify(changes),
     },
-  )
-    .then((response) => {
-      return response.json();
-    })
-    .catch((err) => console.log(err));
+  ).then((response) => readOrderResponse(response, { orderId }));
 };
 
 export const updatingAnOrder2 = (
@@ -1672,27 +1665,12 @@ export const updatingAnOrder2 = (
   updateType,
   updateData, // This can be { trackingNumber }, { status }, { customerDetails }, etc.
 ) => {
-  return fetch(
-    `${process.env.REACT_APP_API_URL}/single-order/${orderId}/${userId}`,
-    {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ ...updateData, updateType }),
-    },
-  )
-    .then((response) => {
-      return response.json();
-    })
-    .catch((err) => console.log(err));
+  return updatingAnOrder(orderId, userId, token, { ...updateData, updateType });
 };
 
 export const getSearchOrder = (token, orderquery, userId) => {
   return fetch(
-    `${process.env.REACT_APP_API_URL}/search-for-order/${orderquery}/${userId}`,
+    `${process.env.REACT_APP_API_URL}/search-for-order/${encodeURIComponent(orderquery)}/${userId}`,
     {
       method: "GET",
       headers: {
@@ -1702,11 +1680,7 @@ export const getSearchOrder = (token, orderquery, userId) => {
         Authorization: `Bearer ${token}`,
       },
     },
-  )
-    .then((response) => {
-      return response.json();
-    })
-    .catch((err) => console.log(err));
+  ).then((response) => readOrderResponse(response, { search: true }));
 };
 
 export const createNewSupportCase = async (data) => {

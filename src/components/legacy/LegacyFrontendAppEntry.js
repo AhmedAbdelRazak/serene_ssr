@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useMemo } from "react";
 import ProductCard from "@/components/ProductCard";
+import { buildCommerceItem } from "@/lib/commerce-item";
 import { getPrimaryProductImage } from "@/lib/product-helpers";
 import { getCloudinaryOptimizedUrl } from "@/legacy_frontend/utils/image";
 
@@ -82,6 +83,7 @@ function getRawProductHref(product = {}) {
 
 function createCardModel(product = {}) {
 	return {
+		commerceItem: buildCommerceItem(product),
 		productId: `${product?._id || ""}`.trim(),
 		title: getRawProductTitle(product),
 		priceText: formatPrice(getRawProductPrice(product)),
@@ -105,7 +107,7 @@ function SeoProductGrid({ cards = [] }) {
 			{cards.map((card) => (
 				<ProductCard
 					key={card?.productId || card?.href || card?.title}
-					productId={card?.productId}
+					commerceItem={card?.commerceItem}
 					title={card?.title}
 					priceText={card?.priceText || ""}
 					href={card?.href || "#"}

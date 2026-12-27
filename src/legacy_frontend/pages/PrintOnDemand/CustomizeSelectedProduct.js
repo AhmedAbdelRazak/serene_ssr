@@ -1,7 +1,7 @@
 ﻿import React, { useEffect, useState, useRef, useMemo } from "react";
 import styled from "styled-components";
 import axios from "axios";
-import { useParams, useHistory, useLocation } from "react-router-dom";
+import { Link, useParams, useHistory, useLocation } from "react-router-dom";
 import {
 	Button,
 	Row,
@@ -10,13 +10,10 @@ import {
 	Input,
 	Select,
 	Skeleton,
-	Divider,
 	Popover,
 	InputNumber,
 	Modal,
 	Spin,
-	Switch,
-	Progress,
 } from "antd";
 import Slider from "react-slick";
 import { useDropzone } from "react-dropzone";
@@ -34,14 +31,15 @@ import {
 	ReloadOutlined,
 	CameraOutlined,
 	EyeOutlined,
+	PictureOutlined,
 } from "@ant-design/icons";
 import PrintifyCheckoutModal from "./PrintifyCheckoutModal";
-import { isAuthenticated } from "../../auth";
-import { cloudinaryUpload1, cleanupPreviewCustomDesign } from "../../apiCore";
+import { cleanupPreviewCustomDesign } from "../../apiCore";
+import { uploadPodArtwork } from "@/lib/upload-pod-artwork";
+import { resizePodPhoto, removePodPhotoBackground } from "./podPhotoTools";
 import SlickBaseStyles from "../../components/SlickBaseStyles";
 import OptimizedImage from "../../components/OptimizedImage";
 
-import html2canvas from "html2canvas";
 import { useCartContext } from "../../cart_context";
 import { Rnd } from "react-rnd";
 import { Helmet } from "react-helmet-async";
@@ -60,7 +58,21 @@ import {
 	normalizePodProduct,
 	resolveInitialPodVariantSelection,
 } from "@/lib/pod-product";
-import { getPodDefaultDesignImage } from "@/lib/product-helpers";
+import {
+	DEFAULT_POD_MUG_CAMERA,
+	getPodArtworkPlacement,
+	getPodEditorSurfaceConfig,
+	getPodMugMockupConfig,
+	getPodProductKindForDefaultDesign,
+	normalizePrintAreaPosition,
+	resolvePrintifySafeBounds,
+	tunePodVisualPrintAreaFrame,
+} from "@/lib/pod-artwork-placement.mjs";
+import { buildCommerceItem } from "@/lib/commerce-item";
+import { useCommerceItemView } from "@/lib/commerce-views";
+import { getArchivedPodMockup, POD_CANDLE_PRODUCT_ID } from "@/lib/pod-mockup-archive";
+import { getPodArtworkFontSize } from "@/lib/pod-artwork.mjs";
+import { buildPodCandlePrintCanvas } from "@/lib/pod-candle-label.mjs";
 import { useLegacySeoEnabled } from "../../bootstrap/legacySeo";
 import { useLegacyRouteBootstrap } from "../../bootstrap/LegacyRouteBootstrapContext";
 
@@ -72,9 +84,26 @@ import {
 	resolvePodPersonalization,
 	savePodPersonalization,
 	buildGiftMessage,
-	getOccasionOption,
 } from "./podPersonalization";
-import { getOccasionDesignPreset } from "./podDesignPresets";
+import { getOccasionDesignPreset, POD_DEFAULT_DESIGN_STYLE } from "./podDesignPresets";
+import PodDesignPicker from "./PodDesignPicker";
+import PodArtworkText from "./PodArtworkText";
+import PodCandleLabel from "./PodCandleLabel";
+import {
+	StudioLayout,
+	StudioHeading,
+	StudioCanvas,
+	StudioCanvasLabel,
+	StudioMockupButton,
+	StudioControls,
+	StudioPanel,
+	StudioFields,
+	StudioEditor,
+	StudioEditorBody,
+	StudioEditorActions,
+	StudioPrimaryButton,
+	StudioPurchase,
+} from "./PodStudioView";
 
 const { Title } = Typography;
 const { Option } = Select;
@@ -84,8 +113,41 @@ const POD_DETAIL_IMAGE_SIZES = "(max-width: 800px) 100vw, 672px";
 const POD_FONT_STYLESHEET =
 	"https://fonts.googleapis.com/css2?family=Allura&family=Dancing+Script&family=Great+Vibes&family=Lobster&display=swap";
 
+function getPrintifyPreviewDraft(data) {
+	const previewProductId = data?.preview_product_id || data?.product_id;
+	if (typeof previewProductId !== "string" || !/^[a-f0-9]{24}$/i.test(previewProductId)) return null;
+	return { previewProductId, shopId: data.shop_id || null };
+}
+
+function isPrintifyPreviewImage(value) {
+	if (typeof value !== "string") return false;
+	try {
+		const url = new URL(value);
+		if (url.username || url.password) return false;
+		if (url.origin === window.location.origin) return true;
+		return url.protocol === "https:" && !url.port && (
+			url.hostname === "images.printify.com" || url.hostname === "images-api.printify.com" ||
+			url.hostname === "pfy-prod-image-storage.s3.us-east-2.amazonaws.com"
+		);
+	} catch {
+		return false;
+	}
+}
+
+function cleanupPrintifyPreviewDraft(draft) {
+	if (!draft) return;
+	void cleanupPreviewCustomDesign(draft.previewProductId, draft.shopId).catch((error) => {
+		console.warn("Could not clean up the Printify preview draft.", error);
+	});
+}
+
 function clampNumber(value, min, max) {
 	return Math.min(max, Math.max(min, value));
+}
+
+async function renderCanvas(node, options) {
+	const { default: capture } = await import("html2canvas");
+	return capture(node, options);
 }
 
 let domToImageModulePromise = null;
@@ -150,54 +212,6 @@ function getVariantTitleParts(variant = null) {
 		.filter(Boolean);
 }
 
-async function postFacebookConversion(payload = {}) {
-	try {
-		await fetch("/api/track/conversion", {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-}
-
-function getPodProductKindForDefaultDesign(product = {}) {
-	const normalizedName = `${product?.title || product?.productName || ""}`.toLowerCase();
-	if (
-		normalizedName.includes("t-shirt") ||
-		normalizedName.includes("tee") ||
-		(normalizedName.includes("shirt") &&
-			!normalizedName.includes("sweatshirt"))
-	) {
-		return "apparel";
-	}
-	if (
-		normalizedName.includes("hoodie") ||
-		normalizedName.includes("sweatshirt") ||
-		normalizedName.includes("pullover")
-	) {
-		return "hoodie";
-	}
-	if (normalizedName.includes("tote")) return "tote";
-	if (normalizedName.includes("weekender") || normalizedName.includes("bag")) {
-		return "bag";
-	}
-	if (normalizedName.includes("mug")) return "mug";
-	if (normalizedName.includes("pillow")) return "pillow";
-	if (normalizedName.includes("magnet")) return "magnet";
-	if (normalizedName.includes("candle")) return "candle";
-	return "default";
-}
-
-function normalizePrintAreaPosition(value = "") {
-	return `${value || ""}`
-		.trim()
-		.toLowerCase()
-		.replace(/\s+/g, "_");
-}
-
 function formatPrintAreaLabel(position = "") {
 	const safe = normalizePrintAreaPosition(position);
 	if (!safe) return "Front";
@@ -205,81 +219,6 @@ function formatPrintAreaLabel(position = "") {
 		.split("_")
 		.map((token) => token.charAt(0).toUpperCase() + token.slice(1))
 		.join(" ");
-}
-
-const POD_EDITOR_FRAME_CONFIG = {
-	byBlueprint: {
-		478: {
-			front: { top: "28%", left: "18%", width: "64%", height: "50%", clampInset: 3 },
-		},
-		479: {
-			front: { top: "28%", left: "18%", width: "64%", height: "50%", clampInset: 3 },
-		},
-		220: {
-			front: { top: "30%", left: "29%", width: "42%", height: "42%", clampInset: 2 },
-		},
-		326: {
-			front: { top: "38%", left: "20%", width: "60%", height: "54%", clampInset: 1 },
-		},
-		1048: {
-			front: { top: "35%", left: "30%", width: "40%", height: "44%", clampInset: 2 },
-		},
-		1313: {
-			front: { top: "28%", left: "27%", width: "46%", height: "54%", clampInset: 3 },
-			back: { top: "28%", left: "27%", width: "46%", height: "54%", clampInset: 3 },
-		},
-		1464: {
-			front: { top: "12%", left: "12%", width: "76%", height: "76%", clampInset: 1 },
-		},
-	},
-	byKind: {
-		apparel: {
-			front: { top: "20%", left: "23%", width: "54%", height: "68%", clampInset: 4 },
-			back: { top: "20%", left: "23%", width: "54%", height: "68%", clampInset: 4 },
-		},
-		hoodie: {
-			front: { top: "23%", left: "25%", width: "50%", height: "63%", clampInset: 4 },
-			back: { top: "20%", left: "23%", width: "54%", height: "69%", clampInset: 4 },
-			left_sleeve: { top: "30%", left: "8%", width: "13%", height: "37%", clampInset: 4 },
-			right_sleeve: { top: "30%", left: "79%", width: "13%", height: "37%", clampInset: 4 },
-			neck: { top: "18%", left: "44%", width: "12%", height: "10%", clampInset: 2 },
-		},
-		tote: {
-			front: { top: "28%", left: "27%", width: "46%", height: "54%", clampInset: 3 },
-			back: { top: "28%", left: "27%", width: "46%", height: "54%", clampInset: 3 },
-		},
-		bag: {
-			front: { top: "38%", left: "20%", width: "60%", height: "54%", clampInset: 1 },
-		},
-		mug: {
-			front: { top: "28%", left: "18%", width: "64%", height: "50%", clampInset: 3 },
-		},
-		pillow: {
-			front: { top: "30%", left: "29%", width: "42%", height: "42%", clampInset: 2 },
-		},
-		magnet: {
-			front: { top: "12%", left: "12%", width: "76%", height: "76%", clampInset: 1 },
-		},
-		candle: {
-			front: { top: "35%", left: "30%", width: "40%", height: "44%", clampInset: 2 },
-		},
-		default: {
-			front: { top: "20%", left: "20%", width: "60%", height: "75%", clampInset: 3 },
-		},
-	},
-};
-
-function getPodEditorSurfaceConfig(product = {}, positionInput = "") {
-	const kind = getPodProductKindForDefaultDesign(product);
-	const position = normalizePrintAreaPosition(positionInput || "front");
-	const blueprintId = Number(product?.printifyProductDetails?.blueprint_id || 0);
-	const blueprintConfig =
-		POD_EDITOR_FRAME_CONFIG.byBlueprint[blueprintId]?.[position] ||
-		POD_EDITOR_FRAME_CONFIG.byBlueprint[blueprintId]?.front ||
-		null;
-	if (blueprintConfig) return blueprintConfig;
-	const kindConfig = POD_EDITOR_FRAME_CONFIG.byKind[kind] || POD_EDITOR_FRAME_CONFIG.byKind.default;
-	return kindConfig[position] || kindConfig.front || POD_EDITOR_FRAME_CONFIG.byKind.default.front;
 }
 
 function getPodPlaceholderAspectRatio(placeholder = null) {
@@ -303,62 +242,6 @@ function formatPercentValue(value = 0) {
 	return `${Number(value).toFixed(4).replace(/\.?0+$/, "")}%`;
 }
 
-function buildFramePixelRectFromPercent(
-	frame = {},
-	containerWidth = 0,
-	containerHeight = 0
-) {
-	const safeContainerWidth = Math.max(0, Number(containerWidth) || 0);
-	const safeContainerHeight = Math.max(0, Number(containerHeight) || 0);
-	return {
-		x: (parsePercentValue(frame.left) / 100) * safeContainerWidth,
-		y: (parsePercentValue(frame.top) / 100) * safeContainerHeight,
-		width: (parsePercentValue(frame.width) / 100) * safeContainerWidth,
-		height: (parsePercentValue(frame.height) / 100) * safeContainerHeight,
-	};
-}
-
-function buildPercentFrameFromPixelRect(
-	rect = {},
-	containerWidth = 0,
-	containerHeight = 0
-) {
-	const safeContainerWidth = Math.max(1, Number(containerWidth) || 1);
-	const safeContainerHeight = Math.max(1, Number(containerHeight) || 1);
-	return {
-		left: formatPercentValue((rect.x / safeContainerWidth) * 100),
-		top: formatPercentValue((rect.y / safeContainerHeight) * 100),
-		width: formatPercentValue((rect.width / safeContainerWidth) * 100),
-		height: formatPercentValue((rect.height / safeContainerHeight) * 100),
-	};
-}
-
-function getFrameDifferenceScore(frameA = {}, frameB = {}) {
-	return Math.max(
-		Math.abs(parsePercentValue(frameA.left) - parsePercentValue(frameB.left)),
-		Math.abs(parsePercentValue(frameA.top) - parsePercentValue(frameB.top)),
-		Math.abs(parsePercentValue(frameA.width) - parsePercentValue(frameB.width)),
-		Math.abs(parsePercentValue(frameA.height) - parsePercentValue(frameB.height))
-	);
-}
-
-function clampPixelRectWithinContainer(
-	rect = {},
-	containerWidth = 0,
-	containerHeight = 0
-) {
-	const safeContainerWidth = Math.max(1, Number(containerWidth) || 1);
-	const safeContainerHeight = Math.max(1, Number(containerHeight) || 1);
-	const width = clampNumber(Number(rect.width) || 0, 24, safeContainerWidth);
-	const height = clampNumber(Number(rect.height) || 0, 24, safeContainerHeight);
-	return {
-		x: clampNumber(Number(rect.x) || 0, 0, safeContainerWidth - width),
-		y: clampNumber(Number(rect.y) || 0, 0, safeContainerHeight - height),
-		width,
-		height,
-	};
-}
-
 function getCombinedElementBounds(elements = []) {
 	const safeElements = Array.isArray(elements) ? elements.filter(Boolean) : [];
 	if (!safeElements.length) return null;
@@ -380,288 +263,6 @@ function getCombinedElementBounds(elements = []) {
 		width: Math.max(0, maxX - minX),
 		height: Math.max(0, maxY - minY),
 	};
-}
-
-function getRankedMockupImagesForSurface(product = {}, positionInput = "") {
-	const sourceImages = Array.isArray(product?.images) ? product.images : [];
-	return [...sourceImages].sort(
-		(left, right) =>
-			scoreMockupImageForSurface(right, positionInput, product) -
-			scoreMockupImageForSurface(left, positionInput, product)
-	);
-}
-
-function getPodDefaultDesignReferenceImageUrls(
-	product = {},
-	{ occasion = "", color = "", size = "", scent = "" } = {}
-) {
-	const urls = [];
-	for (let viewIndex = 0; viewIndex < 6; viewIndex += 1) {
-		const url = getPodDefaultDesignImage(product, {
-			occasion,
-			name: "",
-			color,
-			size,
-			scent,
-			viewIndex,
-			allowOccasionFallback: true,
-		});
-		if (url && !urls.includes(url)) {
-			urls.push(url);
-		}
-	}
-	return urls;
-}
-
-function createAnalysisCanvas(width = 1, height = 1) {
-	const canvas = document.createElement("canvas");
-	canvas.width = Math.max(1, Math.round(width) || 1);
-	canvas.height = Math.max(1, Math.round(height) || 1);
-	return canvas;
-}
-
-function loadAnalysisImage(src = "") {
-	return new Promise((resolve, reject) => {
-		if (!src) {
-			reject(new Error("Missing image source."));
-			return;
-		}
-		const image = new Image();
-		image.crossOrigin = "anonymous";
-		image.decoding = "async";
-		image.onload = () => {
-			resolve({
-				image,
-				width: image.naturalWidth || image.width || 0,
-				height: image.naturalHeight || image.height || 0,
-			});
-		};
-		image.onerror = () => reject(new Error(`Failed to load analysis image: ${src}`));
-		image.src = src;
-	});
-}
-
-function extractAnalysisImageData(image, width = 1, height = 1) {
-	const canvas = createAnalysisCanvas(width, height);
-	const context = canvas.getContext("2d", { willReadFrequently: true });
-	context.clearRect(0, 0, canvas.width, canvas.height);
-	context.drawImage(image, 0, 0, canvas.width, canvas.height);
-	return context.getImageData(0, 0, canvas.width, canvas.height);
-}
-
-function computeAveragePixelDifference(baseData, compareData, step = 1) {
-	const stride = Math.max(1, Number(step) || 1);
-	let total = 0;
-	let count = 0;
-	for (let y = 0; y < baseData.height; y += stride) {
-		for (let x = 0; x < baseData.width; x += stride) {
-			const offset = (y * baseData.width + x) * 4;
-			total +=
-				Math.abs(baseData.data[offset] - compareData.data[offset]) +
-				Math.abs(baseData.data[offset + 1] - compareData.data[offset + 1]) +
-				Math.abs(baseData.data[offset + 2] - compareData.data[offset + 2]);
-			count += 3;
-		}
-	}
-	return count > 0 ? total / count : Number.POSITIVE_INFINITY;
-}
-
-function detectNormalizedDifferenceBounds(
-	baseData,
-	compareData,
-	{
-		pixelThreshold = 34,
-		minChangedColumnsRatio = 0.004,
-		minChangedRowsRatio = 0.004,
-	} = {}
-) {
-	const width = baseData.width;
-	const height = baseData.height;
-	const rowCounts = new Array(height).fill(0);
-	const columnCounts = new Array(width).fill(0);
-	let changedPixels = 0;
-	for (let y = 0; y < height; y += 1) {
-		for (let x = 0; x < width; x += 1) {
-			const offset = (y * width + x) * 4;
-			const diff =
-				Math.abs(baseData.data[offset] - compareData.data[offset]) +
-				Math.abs(baseData.data[offset + 1] - compareData.data[offset + 1]) +
-				Math.abs(baseData.data[offset + 2] - compareData.data[offset + 2]);
-			if (diff < pixelThreshold) continue;
-			rowCounts[y] += 1;
-			columnCounts[x] += 1;
-			changedPixels += 1;
-		}
-	}
-
-	if (!changedPixels) return null;
-
-	const minChangedColumns = Math.max(1, Math.round(height * minChangedColumnsRatio));
-	const minChangedRows = Math.max(1, Math.round(width * minChangedRowsRatio));
-	let minX = width;
-	let maxX = -1;
-	let minY = height;
-	let maxY = -1;
-
-	for (let x = 0; x < width; x += 1) {
-		if (columnCounts[x] < minChangedColumns) continue;
-		minX = Math.min(minX, x);
-		maxX = Math.max(maxX, x);
-	}
-	for (let y = 0; y < height; y += 1) {
-		if (rowCounts[y] < minChangedRows) continue;
-		minY = Math.min(minY, y);
-		maxY = Math.max(maxY, y);
-	}
-
-	if (maxX < minX || maxY < minY) return null;
-
-	const padX = Math.max(1, Math.round((maxX - minX + 1) * 0.06));
-	const padY = Math.max(1, Math.round((maxY - minY + 1) * 0.08));
-	const paddedMinX = clampNumber(minX - padX, 0, width);
-	const paddedMinY = clampNumber(minY - padY, 0, height);
-	const paddedMaxX = clampNumber(maxX + padX, 0, width - 1);
-	const paddedMaxY = clampNumber(maxY + padY, 0, height - 1);
-	const bboxWidth = Math.max(1, paddedMaxX - paddedMinX + 1);
-	const bboxHeight = Math.max(1, paddedMaxY - paddedMinY + 1);
-	const areaRatio = (bboxWidth * bboxHeight) / Math.max(1, width * height);
-
-	return {
-		x: paddedMinX / width,
-		y: paddedMinY / height,
-		width: bboxWidth / width,
-		height: bboxHeight / height,
-		areaRatio,
-	};
-}
-
-function getCoverPlacement(containerWidth, containerHeight, imageWidth, imageHeight) {
-	const safeContainerWidth = Math.max(1, Number(containerWidth) || 1);
-	const safeContainerHeight = Math.max(1, Number(containerHeight) || 1);
-	const safeImageWidth = Math.max(1, Number(imageWidth) || 1);
-	const safeImageHeight = Math.max(1, Number(imageHeight) || 1);
-	const scale = Math.max(
-		safeContainerWidth / safeImageWidth,
-		safeContainerHeight / safeImageHeight
-	);
-	const width = safeImageWidth * scale;
-	const height = safeImageHeight * scale;
-	return {
-		x: (safeContainerWidth - width) / 2,
-		y: (safeContainerHeight - height) / 2,
-		width,
-		height,
-	};
-}
-
-function mapNormalizedRectToPixelRect(normalizedRect = {}, placement = {}) {
-	return {
-		x: placement.x + Number(normalizedRect.x || 0) * placement.width,
-		y: placement.y + Number(normalizedRect.y || 0) * placement.height,
-		width: Number(normalizedRect.width || 0) * placement.width,
-		height: Number(normalizedRect.height || 0) * placement.height,
-	};
-}
-
-async function inferDynamicPrintAreaFrameFromReferenceImages({
-	baseImageSrc = "",
-	referenceImageUrls = [],
-	containerWidth = 0,
-	containerHeight = 0,
-	relativeDesignBounds = null,
-} = {}) {
-	if (
-		typeof window === "undefined" ||
-		!baseImageSrc ||
-		!Array.isArray(referenceImageUrls) ||
-		!referenceImageUrls.length ||
-		!relativeDesignBounds
-	) {
-		return null;
-	}
-
-	const baseImage = await loadAnalysisImage(baseImageSrc);
-	if (!(baseImage.width > 0) || !(baseImage.height > 0)) return null;
-
-	const maxDimension = Math.max(baseImage.width, baseImage.height);
-	const scale = maxDimension > 420 ? 420 / maxDimension : 1;
-	const analysisWidth = Math.max(64, Math.round(baseImage.width * scale));
-	const analysisHeight = Math.max(64, Math.round(baseImage.height * scale));
-	const baseData = extractAnalysisImageData(
-		baseImage.image,
-		analysisWidth,
-		analysisHeight
-	);
-
-	let bestMatch = null;
-	for (const referenceUrl of referenceImageUrls) {
-		try {
-			const referenceImage = await loadAnalysisImage(referenceUrl);
-			const referenceData = extractAnalysisImageData(
-				referenceImage.image,
-				analysisWidth,
-				analysisHeight
-			);
-			const similarity = computeAveragePixelDifference(baseData, referenceData, 2);
-			const diffBounds = detectNormalizedDifferenceBounds(baseData, referenceData);
-			if (!diffBounds) continue;
-			if (diffBounds.areaRatio <= 0.0015 || diffBounds.areaRatio >= 0.42) {
-				continue;
-			}
-			if (!bestMatch || similarity < bestMatch.similarity) {
-				bestMatch = {
-					similarity,
-					diffBounds,
-				};
-			}
-		} catch {}
-	}
-
-	if (!bestMatch?.diffBounds) return null;
-
-	const coverPlacement = getCoverPlacement(
-		containerWidth,
-		containerHeight,
-		baseImage.width,
-		baseImage.height
-	);
-	const detectedDesignRect = mapNormalizedRectToPixelRect(
-		bestMatch.diffBounds,
-		coverPlacement
-	);
-	if (
-		!(relativeDesignBounds.width > 0) ||
-		!(relativeDesignBounds.height > 0) ||
-		!(detectedDesignRect.width > 0) ||
-		!(detectedDesignRect.height > 0)
-	) {
-		return null;
-	}
-
-	const inferredFrameRect = clampPixelRectWithinContainer(
-		{
-			x:
-				detectedDesignRect.x -
-				Number(relativeDesignBounds.x || 0) *
-					(detectedDesignRect.width / Number(relativeDesignBounds.width || 1)),
-			y:
-				detectedDesignRect.y -
-				Number(relativeDesignBounds.y || 0) *
-					(detectedDesignRect.height / Number(relativeDesignBounds.height || 1)),
-			width:
-				detectedDesignRect.width / Number(relativeDesignBounds.width || 1),
-			height:
-				detectedDesignRect.height / Number(relativeDesignBounds.height || 1),
-		},
-		containerWidth,
-		containerHeight
-	);
-
-	return buildPercentFrameFromPixelRect(
-		inferredFrameRect,
-		containerWidth,
-		containerHeight
-	);
 }
 
 function fitFrameToPlaceholderAspectRatio(frame = {}, placeholder = null) {
@@ -708,8 +309,8 @@ function shouldKeepBaseEditorFrame(product = {}, positionInput = "") {
 	);
 }
 
-function getPodPrintAreaFrame(product = {}, positionInput = "", placeholder = null) {
-	const config = getPodEditorSurfaceConfig(product, positionInput);
+function getPodPrintAreaFrame(product = {}, positionInput = "", placeholder = null, mugCamera) {
+	const config = getPodEditorSurfaceConfig(product, positionInput, mugCamera);
 	const baseFrame = {
 		top: config.top,
 		left: config.left,
@@ -726,45 +327,11 @@ function getPodPrintifySafeInsetPercent(product = {}, positionInput = "") {
 	return Number(getPodEditorSurfaceConfig(product, positionInput)?.clampInset || 0);
 }
 
-function supportsDynamicVisualFrameInference(product = {}, positionInput = "") {
-	return !shouldKeepBaseEditorFrame(product, positionInput);
-}
-
-function tunePodVisualPrintAreaFrame(frame = {}, product = {}, positionInput = "") {
-	const kind = getPodProductKindForDefaultDesign(product);
-	const position = normalizePrintAreaPosition(positionInput || "front");
-	if (kind !== "bag" || position !== "front") return frame;
-	const blueprintId = Number(product?.printifyProductDetails?.blueprint_id || 0);
-	const top = parsePercentValue(frame.top);
-	const height = parsePercentValue(frame.height);
-	const shrinkFactor = blueprintId === 326 ? 0.66 : 0.84;
-	const nextHeight = clampNumber(
-		height * shrinkFactor,
-		8,
-		Math.max(8, 100 - top)
-	);
-	const centerPreservingTop =
-		blueprintId === 326
-			? top + (height - nextHeight) * 0.57
-			: top + (height - nextHeight) / 2;
-	return {
-		...frame,
-		top: formatPercentValue(
-			clampNumber(centerPreservingTop + (blueprintId === 326 ? 0.35 : 0.4), 0, 100 - nextHeight)
-		),
-		height: formatPercentValue(nextHeight),
-	};
-}
-
-function getPodCaptureProjection(product = {}, positionInput = "") {
+function getPodCaptureProjection(product = {}, positionInput = "", mugCamera) {
 	const kind = getPodProductKindForDefaultDesign(product);
 	const position = normalizePrintAreaPosition(positionInput || "front");
 	if (kind === "mug" && position === "front") {
-		return {
-			x: 0.5,
-			y: 0.5,
-			scale: 0.86,
-		};
+		return getPodMugMockupConfig(mugCamera).projection;
 	}
 	if (kind === "pillow" && position === "front") {
 		return {
@@ -864,20 +431,6 @@ function scoreMockupImageForSurface(image = {}, positionInput = "", product = {}
 	return score;
 }
 
-function resolvePrintifySafeBounds(containerWidth, containerHeight, insetPercent = 0) {
-	const width = Math.max(0, Number(containerWidth) || 0);
-	const height = Math.max(0, Number(containerHeight) || 0);
-	const safeInsetPercent = clampNumber(Number(insetPercent) || 0, 0, 45);
-	const insetX = (width * safeInsetPercent) / 100;
-	const insetY = (height * safeInsetPercent) / 100;
-	return {
-		minX: insetX,
-		minY: insetY,
-		maxX: Math.max(insetX, width - insetX),
-		maxY: Math.max(insetY, height - insetY),
-	};
-}
-
 function clampElementPositionWithinBounds(x, y, width, height, bounds) {
 	const safeWidth = Math.max(24, Number(width) || 0);
 	const safeHeight = Math.max(24, Number(height) || 0);
@@ -936,244 +489,12 @@ function normalizeElementRectsWithinBounds(elements = [], bounds) {
 	});
 }
 
-function resolveAutoDesignGeometry(product = {}, preset = {}) {
-	const kind = getPodProductKindForDefaultDesign(product);
-	const normalizedName = `${product?.title || product?.productName || ""}`.toLowerCase();
-	const isCottonCanvasTote =
-		kind === "tote" &&
-		(normalizedName.includes("cotton canvas tote bag") ||
-			normalizedName.includes("cotton canvas tote"));
-	const defaultsByKind = {
-		apparel: {
-			messageWidthRatio: 0.64,
-			messageHeightRatio: 0.225,
-			messageCenterYRatio: 0.34,
-			iconSizeRatio: 0.088,
-			iconOverlapPx: 8,
-			maxMessageHeight: 108,
-			maxIconSize: 54,
-		},
-		hoodie: {
-			messageWidthRatio: 0.66,
-			messageHeightRatio: 0.225,
-			messageCenterYRatio: 0.35,
-			iconSizeRatio: 0.09,
-			iconOverlapPx: 8,
-			maxMessageHeight: 112,
-			maxIconSize: 56,
-		},
-		tote: {
-			messageWidthRatio: 0.74,
-			messageHeightRatio: 0.3,
-			messageCenterYRatio: 0.48,
-			iconSizeRatio: 0.104,
-			iconOverlapPx: 10,
-			maxMessageHeight: 126,
-			maxIconSize: 58,
-		},
-		bag: {
-			messageWidthRatio: 0.7,
-			messageHeightRatio: 0.24,
-			messageCenterYRatio: 0.5,
-			iconSizeRatio: 0.09,
-			iconOverlapPx: 6,
-			maxMessageHeight: 94,
-			maxIconSize: 52,
-		},
-		mug: {
-			messageWidthRatio: 0.58,
-			messageHeightRatio: 0.285,
-			messageCenterYRatio: 0.36,
-			iconSizeRatio: 0.102,
-			iconOverlapPx: 6,
-			maxMessageHeight: 98,
-			maxIconSize: 52,
-		},
-		pillow: {
-			messageWidthRatio: 0.96,
-			messageHeightRatio: 0.95,
-			messageCenterYRatio: 0.54,
-			iconSizeRatio: 0.112,
-			iconOverlapPx: 44,
-			maxMessageHeight: 360,
-			maxIconSize: 60,
-		},
-		magnet: {
-			messageWidthRatio: 0.985,
-			messageHeightRatio: 0.955,
-			messageCenterYRatio: 0.54,
-			iconSizeRatio: 0.138,
-			iconOverlapPx: 22,
-			maxMessageHeight: 560,
-			maxIconSize: 68,
-		},
-		candle: {
-			messageWidthRatio: 0.98,
-			messageHeightRatio: 0.9,
-			messageCenterYRatio: 0.58,
-			iconSizeRatio: 0.13,
-			iconOverlapPx: 34,
-			maxMessageHeight: 284,
-			maxIconSize: 58,
-		},
-		default: {
-			messageWidthRatio: 0.62,
-			messageHeightRatio: 0.22,
-			messageCenterYRatio: 0.37,
-			iconSizeRatio: 0.086,
-			iconOverlapPx: 6,
-			maxMessageHeight: 104,
-			maxIconSize: 52,
-		},
-	};
-	const visualTuneByKind = {
-		apparel: {
-			messageWidthFactor: 1.04,
-			messageHeightFactor: 1.04,
-			iconSizeFactor: 1.08,
-			centerYOffset: 0.005,
-		},
-		hoodie: {
-			messageWidthFactor: 1.05,
-			messageHeightFactor: 1.05,
-			iconSizeFactor: 1.08,
-			centerYOffset: 0.005,
-		},
-		tote: {
-			messageWidthFactor: 1,
-			messageHeightFactor: 1,
-			iconSizeFactor: 1,
-			centerYOffset: 0,
-		},
-		bag: {
-			messageWidthFactor: 1,
-			messageHeightFactor: 1,
-			iconSizeFactor: 1,
-			centerYOffset: 0,
-		},
-		mug: {
-			messageWidthFactor: 1,
-			messageHeightFactor: 1,
-			iconSizeFactor: 1,
-			centerYOffset: -0.01,
-		},
-		pillow: {
-			messageWidthFactor: 1,
-			messageHeightFactor: 1,
-			iconSizeFactor: 1,
-			centerYOffset: 0,
-		},
-		candle: {
-			messageWidthFactor: 1,
-			messageHeightFactor: 1,
-			iconSizeFactor: 1,
-			centerYOffset: 0.02,
-		},
-		default: {
-			messageWidthFactor: 1.04,
-			messageHeightFactor: 1.04,
-			iconSizeFactor: 1.06,
-			centerYOffset: 0,
-		},
-	};
-	const productSpecificCenterYOffset = isCottonCanvasTote ? 0.17 : 0;
-	const base = defaultsByKind[kind] || defaultsByKind.default;
-	const visualTune = visualTuneByKind[kind] || visualTuneByKind.default;
-	const geometryOverrides =
-		preset && typeof preset === "object" && preset.geometryOverrides
-			? preset.geometryOverrides
-			: {};
-	const numberOrFallback = (value, fallback) => {
-		const num = Number(value);
-		return Number.isFinite(num) ? num : fallback;
-	};
-	const rawMessageWidthRatio = numberOrFallback(
-		geometryOverrides.messageWidthRatio,
-		base.messageWidthRatio,
-	);
-	const rawMessageHeightRatio = numberOrFallback(
-		geometryOverrides.messageHeightRatio,
-		base.messageHeightRatio,
-	);
-	const rawMessageCenterYRatio = numberOrFallback(
-		geometryOverrides.messageCenterYRatio,
-		base.messageCenterYRatio,
-	);
-	const rawIconSizeRatio = numberOrFallback(
-		geometryOverrides.iconSizeRatio,
-		base.iconSizeRatio,
-	);
-	return {
-		kind,
-		messageWidthRatio: clampNumber(
-			rawMessageWidthRatio * Number(visualTune.messageWidthFactor || 1),
-			0.34,
-			kind === "candle"
-				? 0.98
-				: kind === "magnet"
-					? 0.99
-					: kind === "pillow"
-						? 0.95
-						: 0.72,
-		),
-		messageHeightRatio: clampNumber(
-			rawMessageHeightRatio * Number(visualTune.messageHeightFactor || 1),
-			0.1,
-			kind === "candle"
-				? 0.92
-				: kind === "magnet"
-					? 0.97
-					: kind === "pillow"
-						? 0.84
-						: 0.3,
-		),
-		messageCenterYRatio: clampNumber(
-			rawMessageCenterYRatio +
-				Number(visualTune.centerYOffset || 0) +
-				productSpecificCenterYOffset,
-			0.2,
-			0.72,
-		),
-		iconSizeRatio: clampNumber(
-			rawIconSizeRatio * Number(visualTune.iconSizeFactor || 1),
-			0.05,
-			0.16,
-		),
-		iconOverlapPx: numberOrFallback(
-			geometryOverrides.iconOverlapPx,
-			base.iconOverlapPx
-		),
-		maxMessageHeight: clampNumber(
-			numberOrFallback(
-				geometryOverrides.maxMessageHeight,
-				base.maxMessageHeight || 74
-			),
-			74,
-			kind === "candle"
-				? 300
-				: kind === "magnet"
-					? 560
-					: kind === "pillow"
-						? 320
-						: 140,
-		),
-		maxIconSize: clampNumber(
-			numberOrFallback(
-				geometryOverrides.maxIconSize,
-				base.maxIconSize || 44
-			),
-			44,
-			84,
-		),
-	};
-}
-
 function buildTextElementStyle(el = {}) {
 	const safeBackgroundColor = el.backgroundColor || "transparent";
 	const hasGradient = typeof el.backgroundImage === "string" && el.backgroundImage.trim();
 	const borderWidth = clampNumber(Number(el.borderWidth) || 0, 0, 12);
-	const safePaddingX = clampNumber(Number(el.paddingX) || 4, 0, 60);
-	const safePaddingY = clampNumber(Number(el.paddingY) || 4, 0, 40);
+	const safePaddingX = clampNumber(Number(el.paddingX ?? 4), 0, 60);
+	const safePaddingY = clampNumber(Number(el.paddingY ?? 4), 0, 40);
 	const safeBorderRadius = clampNumber(Number(el.borderRadius) || 0, 0, 999);
 	const shouldPreserveWords = Boolean(el.preventWordBreak);
 	return {
@@ -1207,6 +528,7 @@ function buildTextElementStyle(el = {}) {
 }
 
 function renderTextElementContent(el = {}) {
+	if (el.artworkStyle) return <PodArtworkText element={el} />;
 	const ornamentLeft = String(el.ornamentLeft || "").trim();
 	const ornamentRight = String(el.ornamentRight || "").trim();
 	const hasOrnaments = Boolean(ornamentLeft || ornamentRight);
@@ -1239,20 +561,6 @@ function renderTextElementContent(el = {}) {
  * PERMISSION HELPER (camera fallback)
  * ------------------------------------------------------------------------
  */
-async function requestImagePermissions() {
-	try {
-		if (navigator?.mediaDevices?.getUserMedia) {
-			await navigator.mediaDevices.getUserMedia({
-				video: { facingMode: "environment" },
-				audio: false,
-			});
-			console.log("Camera permission requested as fallbackâ€¦");
-		}
-	} catch (err) {
-		console.warn("User denied camera permission or device not supported:", err);
-	}
-}
-
 /**
  * ------------------------------------------------------------------------
  * HELPER FUNCTIONS
@@ -1282,8 +590,7 @@ function dataURLtoBlob(dataURL) {
 }
 
 function compressCanvas(canvas, { mimeType = "image/png", quality = 1 } = {}) {
-	// Force PNG to guarantee alpha channel
-	const targetMime = "image/png";
+	const targetMime = mimeType;
 
 	return new Promise((resolve, reject) => {
 		/* Modern browsers â€“Â use toBlob (asynchronous, avoids memory bloat) */
@@ -1487,327 +794,92 @@ function getProjectedPanelRect({
 	};
 }
 
-function buildEditorDrivenPlacementAsset(
-	rawCanvas,
-	{ targetAspectRatio = 0, projection = null, contentBoundsNormalized = null } = {}
-) {
-	if (!projection || !(Number(targetAspectRatio) > 0)) return null;
-	if (!rawCanvas) return null;
-	const sourceWidth = Math.max(1, Number(rawCanvas.width) || 1);
-	const sourceHeight = Math.max(1, Number(rawCanvas.height) || 1);
-	const normalizedBounds =
-		contentBoundsNormalized &&
-		Number(contentBoundsNormalized.width) > 0 &&
-		Number(contentBoundsNormalized.height) > 0
-			? {
-					x: clampNumber(Number(contentBoundsNormalized.x) || 0, 0, 1),
-					y: clampNumber(Number(contentBoundsNormalized.y) || 0, 0, 1),
-					width: clampNumber(Number(contentBoundsNormalized.width) || 0, 0, 1),
-					height: clampNumber(Number(contentBoundsNormalized.height) || 0, 0, 1),
-				}
-			: null;
-	const bounds = normalizedBounds
-		? (() => {
-				const normalizedLeft = clampNumber(normalizedBounds.x, 0, 1);
-				const normalizedTop = clampNumber(normalizedBounds.y, 0, 1);
-				const normalizedRight = clampNumber(
-					normalizedBounds.x + normalizedBounds.width,
-					normalizedLeft,
-					1
-				);
-				const normalizedBottom = clampNumber(
-					normalizedBounds.y + normalizedBounds.height,
-					normalizedTop,
-					1
-				);
-				return {
-					x: Math.max(0, Math.round(normalizedLeft * sourceWidth)),
-					y: Math.max(0, Math.round(normalizedTop * sourceHeight)),
-					width: Math.max(
-						1,
-						Math.round((normalizedRight - normalizedLeft) * sourceWidth)
-					),
-					height: Math.max(
-						1,
-						Math.round((normalizedBottom - normalizedTop) * sourceHeight)
-					),
-				};
-			})()
-		: getNonTransparentCanvasBounds(rawCanvas);
-	if (!bounds) return null;
-	const croppedCanvas = cropCanvasToBounds(rawCanvas, bounds);
-	const effectiveNormalizedBounds = {
-		x: bounds.x / sourceWidth,
-		y: bounds.y / sourceHeight,
-		width: bounds.width / sourceWidth,
-		height: bounds.height / sourceHeight,
-	};
-	const panelRect = getProjectedPanelRect({
-		sourceWidth,
-		sourceHeight,
-		targetAspectRatio,
-		projection,
-	});
-	const placementParams = {
-		x: clampNumber(
-			panelRect.left +
-				(effectiveNormalizedBounds.x + effectiveNormalizedBounds.width / 2) *
-					panelRect.width,
-			0,
-			1
-		),
-		y: clampNumber(
-			panelRect.top +
-				(effectiveNormalizedBounds.y + effectiveNormalizedBounds.height / 2) *
-					panelRect.height,
-			0,
-			1
-		),
-		scale: clampNumber(panelRect.width * effectiveNormalizedBounds.width, 0.18, 2.6),
-		angle: 0,
-	};
-
-	return {
-		uploadCanvas: croppedCanvas,
-		placementParams,
-		designCoversPrintArea: false,
-		isFullPrintAreaCapture: false,
-		forceSourcePlacement: true,
-	};
+function getPodPlacementPanel(width, height, { placementMode, projection, targetAspectRatio }) {
+	if (placementMode === "direct-wrap") return { left: 0, top: 0, width: 1, height: 1 };
+	if (!projection || !(targetAspectRatio > 0)) return null;
+	return getProjectedPanelRect({ sourceWidth: width, sourceHeight: height, projection, targetAspectRatio });
 }
 
-function buildDirectWrapPlacementAsset(
-	rawCanvas,
-	{ contentBoundsNormalized = null } = {}
-) {
-	if (!rawCanvas) return null;
-	const sourceWidth = Math.max(1, Number(rawCanvas.width) || 1);
-	const sourceHeight = Math.max(1, Number(rawCanvas.height) || 1);
-	const normalizedBounds =
-		contentBoundsNormalized &&
-		Number(contentBoundsNormalized.width) > 0 &&
-		Number(contentBoundsNormalized.height) > 0
-			? {
-					x: clampNumber(Number(contentBoundsNormalized.x) || 0, 0, 1),
-					y: clampNumber(Number(contentBoundsNormalized.y) || 0, 0, 1),
-					width: clampNumber(Number(contentBoundsNormalized.width) || 0, 0, 1),
-					height: clampNumber(Number(contentBoundsNormalized.height) || 0, 0, 1),
-				}
-			: null;
-	const bounds = normalizedBounds
-		? (() => {
-				const normalizedLeft = clampNumber(normalizedBounds.x, 0, 1);
-				const normalizedTop = clampNumber(normalizedBounds.y, 0, 1);
-				const normalizedRight = clampNumber(
-					normalizedBounds.x + normalizedBounds.width,
-					normalizedLeft,
-					1
-				);
-				const normalizedBottom = clampNumber(
-					normalizedBounds.y + normalizedBounds.height,
-					normalizedTop,
-					1
-				);
-				return {
-					x: Math.max(0, Math.round(normalizedLeft * sourceWidth)),
-					y: Math.max(0, Math.round(normalizedTop * sourceHeight)),
-					width: Math.max(
-						1,
-						Math.round((normalizedRight - normalizedLeft) * sourceWidth)
-					),
-					height: Math.max(
-						1,
-						Math.round((normalizedBottom - normalizedTop) * sourceHeight)
-					),
-				};
-			})()
-		: getNonTransparentCanvasBounds(rawCanvas);
-	if (!bounds) return null;
-	const croppedCanvas = cropCanvasToBounds(rawCanvas, bounds);
-	const effectiveNormalizedBounds = {
-		x: bounds.x / sourceWidth,
-		y: bounds.y / sourceHeight,
-		width: bounds.width / sourceWidth,
-		height: bounds.height / sourceHeight,
-	};
+function getPodRasterCrop(bounds, width, height) {
+	if (!bounds || !(bounds.width > 0 && bounds.height > 0)) return null;
+	const x = Math.floor(bounds.x * width);
+	const y = Math.floor(bounds.y * height);
 	return {
-		uploadCanvas: croppedCanvas,
-		placementParams: {
-			x: clampNumber(
-				effectiveNormalizedBounds.x + effectiveNormalizedBounds.width / 2,
-				0,
-				1
-			),
-			y: clampNumber(
-				effectiveNormalizedBounds.y + effectiveNormalizedBounds.height / 2,
-				0,
-				1
-			),
-			scale: clampNumber(effectiveNormalizedBounds.width, 0.18, 2.6),
-			angle: 0,
-		},
-		designCoversPrintArea: false,
-		isFullPrintAreaCapture: false,
-		forceSourcePlacement: true,
+		x,
+		y,
+		width: Math.max(1, Math.min(width, Math.ceil((bounds.x + bounds.width) * width)) - x),
+		height: Math.max(1, Math.min(height, Math.ceil((bounds.y + bounds.height) * height)) - y),
 	};
 }
 
 function buildPodBareCaptureAsset(rawCanvas, options = {}) {
-	if (options?.placementMode === "direct-wrap") {
-		const directAsset = buildDirectWrapPlacementAsset(rawCanvas, options);
-		if (directAsset) return directAsset;
+	const width = options.sourceWidth || rawCanvas.width;
+	const height = options.sourceHeight || rawCanvas.height;
+	const panel = getPodPlacementPanel(width, height, options);
+	if (panel) {
+		const crop = options.capturedCrop ||
+			getPodRasterCrop(options.contentBoundsNormalized, width, height) ||
+			getNonTransparentCanvasBounds(rawCanvas);
+		if (crop) {
+			const uploadCanvas = options.capturedCrop ? rawCanvas : cropCanvasToBounds(rawCanvas, crop);
+			return {
+				uploadCanvas,
+				placementParams: {
+					x: clampNumber(panel.left + (crop.x + crop.width / 2) * panel.width / width, 0, 1),
+					y: clampNumber(panel.top + (crop.y + crop.height / 2) * panel.height / height, 0, 1),
+					scale: clampNumber(panel.width * crop.width / width, 0.18, 2.6),
+					angle: 0,
+				},
+				designCoversPrintArea: false,
+				isFullPrintAreaCapture: false,
+				forceSourcePlacement: true,
+			};
+		}
 	}
-	const dynamicAsset = buildEditorDrivenPlacementAsset(rawCanvas, options);
-	if (dynamicAsset) return dynamicAsset;
 	return {
 		uploadCanvas: projectCanvasToPrintifyPlaceholder(rawCanvas, options),
-		placementParams: {
-			x: 0.5,
-			y: 0.5,
-			scale: 1,
-			angle: 0,
-		},
+		placementParams: { x: 0.5, y: 0.5, scale: 1, angle: 0 },
 		designCoversPrintArea: true,
 		isFullPrintAreaCapture: true,
 		forceSourcePlacement: false,
 	};
 }
 
-let autoDesignMeasureCanvas = null;
-
-function getAutoDesignMeasureContext({
-	fontSize = 16,
-	fontFamily = "sans-serif",
-	fontWeight = "400",
-	fontStyle = "normal",
-} = {}) {
-	if (typeof document === "undefined") return null;
-	autoDesignMeasureCanvas =
-		autoDesignMeasureCanvas || document.createElement("canvas");
-	const context = autoDesignMeasureCanvas.getContext("2d");
-	if (!context) return null;
-	context.font = `${fontStyle || "normal"} ${fontWeight || "400"} ${
-		Math.max(8, Number(fontSize) || 16)
-	}px ${fontFamily || "sans-serif"}`;
-	return context;
-}
-
-function measureAutoDesignTextWidth(text = "", options = {}) {
-	const normalized = `${text || ""}`;
-	const context = getAutoDesignMeasureContext(options);
-	if (context) return context.measureText(normalized).width;
-	const fontSize = Math.max(8, Number(options.fontSize) || 16);
-	return normalized.length * fontSize * 0.56;
-}
-
-function fitAutoDesignMessageTypography({
-	text = "",
-	fontSize = 16,
-	fontFamily = "sans-serif",
-	fontWeight = "400",
-	fontStyle = "normal",
-	width = 120,
-	maxWidth = 120,
-	paddingX = 0,
-	ornamentReserve = 0,
-	minFontSize = 14,
-} = {}) {
-	const words = `${text || ""}`.replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
-	if (!words.length) {
-		return { fontSize, width };
+async function uploadPrintCanvas(canvas) {
+	const encode = (source) => new Promise((resolve, reject) => source.toBlob(
+		(blob) => blob?.size ? resolve(blob) : reject(new Error("Print artwork could not be encoded.")),
+		"image/png",
+	));
+	let reducedCanvas;
+	try {
+		let png = await encode(canvas);
+		const targetBytes = 11 * 1024 * 1024;
+		if (png.size > targetBytes) {
+			const ratio = Math.sqrt(targetBytes / png.size) * 0.9;
+			reducedCanvas = document.createElement("canvas");
+			reducedCanvas.width = Math.max(1, Math.floor(canvas.width * ratio));
+			reducedCanvas.height = Math.max(1, Math.floor(canvas.height * ratio));
+			const context = reducedCanvas.getContext("2d");
+			configureCanvasRenderingQuality(context);
+			context.drawImage(canvas, 0, 0, reducedCanvas.width, reducedCanvas.height);
+			png = await encode(reducedCanvas);
+		}
+		return await uploadPodArtwork(png);
+	} finally {
+		canvas.width = 1;
+		canvas.height = 1;
+		if (reducedCanvas) {
+			reducedCanvas.width = 1;
+			reducedCanvas.height = 1;
+		}
 	}
-	const safeFontSize = Math.max(8, Number(fontSize) || 16);
-	const safeMaxWidth = Math.max(40, Number(maxWidth) || Number(width) || 120);
-	const safePaddingX = Math.max(0, Number(paddingX) || 0);
-	const ornamentWidth =
-		Math.max(0, Number(ornamentReserve) || 0) * safeFontSize * 0.7;
-	const ornamentTextPadding = ornamentReserve > 0 ? 16 : 0;
-	const horizontalReserve = safePaddingX * 2 + ornamentWidth + ornamentTextPadding;
-	const longestWordWidth = words.reduce(
-		(maxWidthSoFar, word) =>
-			Math.max(
-				maxWidthSoFar,
-				measureAutoDesignTextWidth(word, {
-					fontSize: safeFontSize,
-					fontFamily,
-					fontWeight,
-					fontStyle,
-				})
-			),
-		0
-	);
-	const requiredWidth = Math.ceil(longestWordWidth + horizontalReserve + 4);
-	let nextWidth = Math.min(safeMaxWidth, Math.max(Number(width) || 0, requiredWidth));
-	let nextFontSize = safeFontSize;
-	const availableTextWidth = Math.max(24, nextWidth - horizontalReserve - 4);
-	if (longestWordWidth > availableTextWidth) {
-		nextFontSize = clampNumber(
-			Math.floor((safeFontSize * availableTextWidth) / longestWordWidth),
-			Math.max(10, Number(minFontSize) || 14),
-			safeFontSize
-		);
-	}
-	return {
-		fontSize: nextFontSize,
-		width: Math.round(nextWidth),
-	};
-}
-
-function estimateWrappedTextLineCount(
-	text = "",
-	{
-		fontSize = 16,
-		fontFamily = "sans-serif",
-		fontWeight = "400",
-		fontStyle = "normal",
-		maxWidth = 120,
-	} = {}
-) {
-	const normalized = `${text || ""}`.replace(/\s+/g, " ").trim();
-	if (!normalized) return 1;
-	const safeWidth = Math.max(24, Number(maxWidth) || 0);
-	const words = normalized.split(" ").filter(Boolean);
-	if (!words.length) return 1;
-
-	const context = getAutoDesignMeasureContext({
-		fontSize,
-		fontFamily,
-		fontWeight,
-		fontStyle,
-	});
-	if (context) {
-			const spaceWidth = context.measureText(" ").width;
-			let lineCount = 1;
-			let currentWidth = 0;
-			words.forEach((word) => {
-				const wordWidth = context.measureText(word).width;
-				if (currentWidth > 0 && currentWidth + spaceWidth + wordWidth > safeWidth) {
-					lineCount += 1;
-					currentWidth = wordWidth;
-					return;
-				}
-				currentWidth += (currentWidth > 0 ? spaceWidth : 0) + wordWidth;
-			});
-			return clampNumber(lineCount, 1, 6);
-	}
-
-	const averageCharacterWidth = Math.max(6, (Number(fontSize) || 16) * 0.56);
-	const approximateCharsPerLine = Math.max(
-		4,
-		Math.floor(safeWidth / averageCharacterWidth)
-	);
-	return clampNumber(
-		Math.ceil(normalized.length / approximateCharsPerLine),
-		1,
-		6
-	);
 }
 
 function shouldUseDirectWrapCapturePlacement(product = {}, positionInput = "") {
 	const kind = getPodProductKindForDefaultDesign(product);
 	const position = normalizePrintAreaPosition(positionInput || "front");
 	if (!position) return false;
-	return kind !== "bag" && kind !== "pillow";
+	return kind !== "bag" && kind !== "pillow" && kind !== "mug";
 }
 
 function getNormalizedContentBounds(
@@ -1817,7 +889,20 @@ function getNormalizedContentBounds(
 ) {
 	const safeWidth = Math.max(1, Number(containerWidth) || 1);
 	const safeHeight = Math.max(1, Number(containerHeight) || 1);
-	const combinedBounds = getCombinedElementBounds(elements);
+	const combinedBounds = getCombinedElementBounds(elements.map((element) => {
+		const angle = Number(element.rotation) * Math.PI / 180;
+		if (!angle) return element;
+		const sine = Math.abs(Math.sin(angle));
+		const cosine = Math.abs(Math.cos(angle));
+		const width = element.width * cosine + element.height * sine;
+		const height = element.width * sine + element.height * cosine;
+		return {
+			x: element.x + (element.width - width) / 2,
+			y: element.y + (element.height - height) / 2,
+			width,
+			height,
+		};
+	}));
 	if (!(combinedBounds?.width > 0) || !(combinedBounds?.height > 0)) return null;
 	const padX = Math.max(2, Math.round(combinedBounds.width * 0.02));
 	const padY = Math.max(2, Math.round(combinedBounds.height * 0.04));
@@ -1870,7 +955,7 @@ function buildPodPlacementPrintAreas({
 async function convertHeicToJpegIfNeeded(file) {
 	const fileType = file.type?.toLowerCase() || "";
 	const fileName = file.name?.toLowerCase() || "";
-	if (!fileType.includes("heic") && !fileName.endsWith(".heic")) {
+	if (!/hei[cf]/i.test(fileType) && !/\.hei[cf]$/i.test(fileName)) {
 		return file;
 	}
 	try {
@@ -1884,8 +969,8 @@ async function convertHeicToJpegIfNeeded(file) {
 			quality: 0.9,
 		});
 		const convertedFile = new File(
-			[convertedBlob],
-			file.name.replace(/\.heic$/i, ".jpg"),
+			[Array.isArray(convertedBlob) ? convertedBlob[0] : convertedBlob],
+			file.name.replace(/\.hei[cf]$/i, ".jpg"),
 			{
 				type: "image/jpeg",
 				lastModified: Date.now(),
@@ -1898,154 +983,6 @@ async function convertHeicToJpegIfNeeded(file) {
 	}
 }
 
-/**
- * Fallback #1: draw file to <canvas>
- */
-async function fallbackCanvasConvert(file) {
-	if (
-		file.type?.toLowerCase().includes("video") ||
-		file.name?.toLowerCase().endsWith(".mov")
-	) {
-		throw new Error(
-			"This file is a video/Live Photo. Cannot convert to image."
-		);
-	}
-	return new Promise((resolve, reject) => {
-		const url = URL.createObjectURL(file);
-		const img = new Image();
-		img.onload = () => {
-			try {
-				const canvas = document.createElement("canvas");
-				canvas.width = img.width;
-				canvas.height = img.height;
-				const ctx = canvas.getContext("2d", { willReadFrequently: true });
-				ctx.drawImage(img, 0, 0);
-				canvas.toBlob(
-					(blob) => {
-						if (!blob) return reject(new Error("Canvas toBlob returned null"));
-						const newFile = new File([blob], file.name || "fallback.jpg", {
-							type: "image/jpeg",
-							lastModified: Date.now(),
-						});
-						resolve(newFile);
-					},
-					"image/jpeg",
-					0.9
-				);
-			} catch (err) {
-				reject(err);
-			} finally {
-				URL.revokeObjectURL(url);
-			}
-		};
-		img.onerror = (err) => {
-			URL.revokeObjectURL(url);
-			reject(err);
-		};
-		img.src = url;
-	});
-}
-
-/**
- * Fallback #2: use dom-to-image-more
- */
-async function fallbackDomToImageConvert(file) {
-	return new Promise((resolve, reject) => {
-		const containerDiv = document.createElement("div");
-		containerDiv.style.position = "absolute";
-		containerDiv.style.top = "-9999px";
-		containerDiv.style.left = "-9999px";
-		containerDiv.style.opacity = "0";
-		containerDiv.style.pointerEvents = "none";
-
-		const img = new Image();
-		img.crossOrigin = "anonymous";
-		img.style.maxWidth = "100%";
-		containerDiv.appendChild(img);
-		document.body.appendChild(containerDiv);
-
-		const objectURL = URL.createObjectURL(file);
-		img.onload = async () => {
-			try {
-				const domtoimage = await getDomToImage();
-				const blob = await domtoimage.toBlob(containerDiv, {
-					style: {
-						transform: "scale(1)",
-						transformOrigin: "top left",
-					},
-				});
-				const newFile = new File(
-					[blob],
-					file.name || "fallback-domtoimage.jpg",
-					{
-						type: "image/jpeg",
-						lastModified: Date.now(),
-					}
-				);
-				document.body.removeChild(containerDiv);
-				URL.revokeObjectURL(objectURL);
-				resolve(newFile);
-			} catch (err) {
-				document.body.removeChild(containerDiv);
-				URL.revokeObjectURL(objectURL);
-				reject(err);
-			}
-		};
-		img.onerror = (err) => {
-			document.body.removeChild(containerDiv);
-			URL.revokeObjectURL(objectURL);
-			reject(err);
-		};
-		img.src = objectURL;
-	});
-}
-
-async function fallbackVanillaJSXHRUpload(file, userId, token) {
-	return new Promise((resolve, reject) => {
-		const formData = new FormData();
-		formData.append("image", file);
-		formData.append("userId", userId);
-
-		const xhr = new XMLHttpRequest();
-		xhr.open(
-			"POST",
-			`${process.env.REACT_APP_API_URL}/admin/vanilla-upload`,
-			true
-		);
-		xhr.setRequestHeader("Authorization", `Bearer ${token}`);
-
-		xhr.onload = function () {
-			if (xhr.status === 200) {
-				try {
-					const data = JSON.parse(xhr.responseText);
-					if (data && data.public_id && data.url) {
-						resolve({ public_id: data.public_id, url: data.url });
-					} else {
-						reject(
-							new Error("Vanilla XHR: Missing public_id or url in response.")
-						);
-					}
-				} catch (e) {
-					reject(new Error("Vanilla XHR: Could not parse JSON response."));
-				}
-			} else {
-				reject(
-					new Error(`Vanilla XHR: Upload failed with status ${xhr.status}`)
-				);
-			}
-		};
-		xhr.onerror = function () {
-			reject(new Error("Vanilla XHR: Network error or CORS blocked."));
-		};
-		xhr.send(formData);
-	});
-}
-
-/**
- * ------------------------------------------------------------------------
- * The main component
- * ------------------------------------------------------------------------
- */
 export default function CustomizeSelectedProduct() {
 	const { productId, productSlug } = useParams();
 	const history = useHistory();
@@ -2069,19 +1006,6 @@ export default function CustomizeSelectedProduct() {
 	const initialBootstrapSize = initialPodBootstrap?.selection?.size || "";
 	const initialBootstrapScent = initialPodBootstrap?.selection?.scent || "";
 
-	useEffect(() => {
-		if (typeof document === "undefined") return undefined;
-		if (document.getElementById("serene-pod-fonts")) return undefined;
-
-		const link = document.createElement("link");
-		link.id = "serene-pod-fonts";
-		link.rel = "stylesheet";
-		link.href = POD_FONT_STYLESHEET;
-		document.head.appendChild(link);
-
-		return () => {};
-	}, []);
-
 	const initialPersonalization = resolvePodPersonalization(location.search);
 	const [selectedOccasion, setSelectedOccasion] = useState(
 		initialPersonalization.occasion
@@ -2089,15 +1013,17 @@ export default function CustomizeSelectedProduct() {
 	const [selectedGiftName, setSelectedGiftName] = useState(
 		initialPersonalization.name
 	);
-	const [advancedEditMode, setAdvancedEditMode] = useState(true);
-	const occasionStylePreset = useMemo(
-		() => getOccasionDesignPreset(selectedOccasion),
-		[selectedOccasion]
-	);
-	const selectedOccasionMeta = useMemo(
-		() => getOccasionOption(selectedOccasion),
-		[selectedOccasion]
-	);
+	const [activePrintAreaPosition, setActivePrintAreaPosition] = useState("front");
+	const [mugQuickPlacementPreset, setMugQuickPlacementPreset] = useState(DEFAULT_POD_MUG_CAMERA);
+	const [advancedEditMode, setAdvancedEditMode] = useState(false);
+	const [giftNameDraft, setGiftNameDraft] = useState(selectedGiftName);
+	const [designStyles, setDesignStyles] = useState({});
+	const [failedMockup, setFailedMockup] = useState("");
+	const designStyle = designStyles[activePrintAreaPosition] || POD_DEFAULT_DESIGN_STYLE;
+
+	useEffect(() => {
+		setGiftNameDraft(selectedGiftName);
+	}, [selectedGiftName]);
 
 	const syncPersonalization = (occasion, name) => {
 		const safe = savePodPersonalization({ occasion, name });
@@ -2120,7 +1046,7 @@ export default function CustomizeSelectedProduct() {
 			const stored = localStorage.getItem(POD_ADVANCED_MODE_KEY);
 			if (stored !== null) setAdvancedEditMode(stored === "true");
 		} catch {
-			// Keep the default advanced mode when storage is unavailable.
+			// Keep editing controls available when storage is unavailable.
 		}
 	}, []);
 
@@ -2220,9 +1146,6 @@ export default function CustomizeSelectedProduct() {
 	const [loading, setLoading] = useState(() => !initialPodBootstrap?.product);
 	const [catalogLayout, setCatalogLayout] = useState(null);
 	const [catalogLayoutResolved, setCatalogLayoutResolved] = useState(false);
-	const [activePrintAreaPosition, setActivePrintAreaPosition] = useState("front");
-	const [visualPrintAreaFrames, setVisualPrintAreaFrames] = useState({});
-	const [visualPrintAreaFrameStatus, setVisualPrintAreaFrameStatus] = useState({});
 
 	const [isDescriptionExpanded, setIsDescriptionExpanded] = useState(false);
 
@@ -2235,10 +1158,6 @@ export default function CustomizeSelectedProduct() {
 	);
 	const [selectedScent, setSelectedScent] = useState(
 		() => initialBootstrapScent
-	);
-	const effectiveOccasionStylePreset = useMemo(
-		() => occasionStylePreset,
-		[occasionStylePreset],
 	);
 	const messageApi = useMemo(
 		() => ({
@@ -2268,6 +1187,15 @@ export default function CustomizeSelectedProduct() {
 	);
 	const [inlineEditId, setInlineEditId] = useState(null);
 	const [inlineEditText, setInlineEditText] = useState("");
+
+	useEffect(() => {
+		if ((!advancedEditMode && !selectedElementId) || document.getElementById("serene-pod-fonts")) return;
+		const link = document.createElement("link");
+		link.id = "serene-pod-fonts";
+		link.rel = "stylesheet";
+		link.href = POD_FONT_STYLESHEET;
+		document.head.appendChild(link);
+	}, [advancedEditMode, selectedElementId]);
 
 	const [order, setOrder] = useState({
 		product_id: null,
@@ -2364,6 +1292,12 @@ export default function CustomizeSelectedProduct() {
 		() => buildSelectedVariantContext(product),
 		[order.variant_id, product, selectedColor, selectedScent, selectedSize]
 	);
+	const commerceItem = useMemo(() => selectedVariantContext?.matchingVariant ? buildCommerceItem(product, {
+		variant: selectedVariantContext.matchingVariant,
+		occasion: selectedOccasion,
+		price: selectedVariantContext.finalPriceAfterDiscount,
+	}) : null, [product, selectedOccasion, selectedVariantContext]);
+	useCommerceItemView(commerceItem);
 	const activeVariantId =
 		selectedVariantContext?.matchingVariant?.id || order.variant_id || null;
 	const activeCatalogVariantLayout = useMemo(() => {
@@ -2397,85 +1331,34 @@ export default function CustomizeSelectedProduct() {
 			) || null
 		);
 	}, [activeCatalogVariantLayout, activePrintAreaPosition]);
-	const activePrintAreaKey = normalizePrintAreaPosition(
-		activePrintAreaPosition || "front"
+	const artworkSurfaceColor =
+		selectedVariantContext?.colorValue?.colors?.[0] ||
+		selectedColor ||
+		(getPodProductKindForDefaultDesign(product || {}) === "mug" && /black/i.test(product?.title || "")
+			? "#181818"
+			: "#faf7f0");
+	const effectiveOccasionStylePreset = useMemo(
+		() => getOccasionDesignPreset(selectedOccasion, designStyle, { surfaceColor: artworkSurfaceColor }),
+		[selectedOccasion, designStyle, artworkSurfaceColor],
 	);
-	const activeVisualFrameKey = `${String(activeVariantId || "default")}::${activePrintAreaKey}`;
-	const activeSurfaceMockupImage = useMemo(
-		() => {
-			if (!product) return null;
-			const colorOpt = findProductOption(product, "color");
-			const sourceImages = Array.isArray(product?.images) ? product.images : [];
-			const sortBySurface = (images) =>
-				[...(Array.isArray(images) ? images : [])].sort(
-					(left, right) =>
-						scoreMockupImageForSurface(right, activePrintAreaPosition, product) -
-						scoreMockupImageForSurface(left, activePrintAreaPosition, product)
-				);
-			if (!selectedColor || !colorOpt) {
-				return sortBySurface(sourceImages)[0] || null;
-			}
-			const colorValue = findProductOptionValue(product, "color", selectedColor);
-			if (!colorValue) {
-				return sortBySurface(sourceImages)[0] || null;
-			}
-			const matchingVariantIds = new Set(
-				(product?.variants || [])
-					.filter((variant) =>
-						(Array.isArray(variant?.options) ? variant.options : []).some(
-							(optionId) => String(optionId) === String(colorValue.id)
-						)
-					)
-					.map((variant) => String(variant?.id || ""))
-					.filter(Boolean)
-			);
-			const filtered = sourceImages.filter((image) =>
-				(Array.isArray(image?.variant_ids) ? image.variant_ids : []).some((variantId) =>
-					matchingVariantIds.has(String(variantId))
-				)
-			);
-			return sortBySurface(filtered.length ? filtered : sourceImages)[0] || null;
-		},
-		[activePrintAreaPosition, product, selectedColor]
-	);
-	const defaultDesignReferenceImageUrls = useMemo(
-		() =>
-			getPodDefaultDesignReferenceImageUrls(product || {}, {
-				occasion: selectedOccasion,
-				color: selectedColor,
-				size: selectedSize,
-				scent: selectedScent,
-			}),
-		[product, selectedColor, selectedOccasion, selectedScent, selectedSize]
-	);
-	const shouldInferActiveVisualFrame = Boolean(
-		supportsDynamicVisualFrameInference(product || {}, activePrintAreaPosition) &&
-		activeSurfaceMockupImage?.src && defaultDesignReferenceImageUrls.length
-	);
-	const activeVisualFrameStatus =
-		visualPrintAreaFrameStatus[activeVisualFrameKey] ||
-		(shouldInferActiveVisualFrame ? "idle" : "ready");
-	const activeVisualFrameOverride =
-		shouldInferActiveVisualFrame
-			? visualPrintAreaFrames[activeVisualFrameKey] || null
-			: null;
 	const basePrintAreaFrame = useMemo(
 		() =>
 			getPodPrintAreaFrame(
 				product || {},
 				activePrintAreaPosition,
-				activePlaceholderLayout
+				activePlaceholderLayout,
+				mugQuickPlacementPreset,
 			),
-		[activePlaceholderLayout, activePrintAreaPosition, product],
+		[activePlaceholderLayout, activePrintAreaPosition, mugQuickPlacementPreset, product],
 	);
 	const printAreaFrame = useMemo(
 		() =>
 			tunePodVisualPrintAreaFrame(
-				activeVisualFrameOverride || basePrintAreaFrame,
+				basePrintAreaFrame,
 				product || {},
 				activePrintAreaPosition
 			),
-		[activePrintAreaPosition, activeVisualFrameOverride, basePrintAreaFrame, product]
+		[activePrintAreaPosition, basePrintAreaFrame, product]
 	);
 	const printifySafeInsetPercent = useMemo(
 		() => getPodPrintifySafeInsetPercent(product || {}, activePrintAreaPosition),
@@ -2485,17 +1368,22 @@ export default function CustomizeSelectedProduct() {
 		() => getPodProductKindForDefaultDesign(product || {}),
 		[product]
 	);
+	const isStripedCandle = product?._id === POD_CANDLE_PRODUCT_ID;
 	const activeCaptureAspectRatio = useMemo(
-		() => getPodPlaceholderAspectRatio(activePlaceholderLayout),
-		[activePlaceholderLayout]
+		() => getPodPlaceholderAspectRatio(activePlaceholderLayout) ||
+			(isStripedCandle ? 1.5 : activeProductKind === "mug" ? 1.94 : 0),
+		[activePlaceholderLayout, activeProductKind, isStripedCandle]
 	);
 	const activeCaptureProjection = useMemo(
-		() => getPodCaptureProjection(product || {}, activePrintAreaPosition),
-		[activePrintAreaPosition, product]
+		() => getPodCaptureProjection(product || {}, activePrintAreaPosition, mugQuickPlacementPreset),
+		[activePrintAreaPosition, mugQuickPlacementPreset, product]
 	);
+	const showCandleLabel = isStripedCandle &&
+		activePrintAreaPosition === "front" && designStyle !== "scratch" &&
+		elements.some((element) => element.type === "text" && element.artworkStyle);
 	const printAreaHelperText = useMemo(() => {
 		if (activeProductKind === "mug" && availablePrintAreaPositions.length <= 1) {
-			return "Mugs use one wrap print area. Keep the design centered for the front, or use Left Side / Right Side for quick wrap placement.";
+			return "Choose which face of the mug shows your design.";
 		}
 		if (availablePrintAreaPositions.length > 1) {
 			return "Choose the placement you want to preview and send with this order.";
@@ -2504,8 +1392,7 @@ export default function CustomizeSelectedProduct() {
 	}, [activeProductKind, availablePrintAreaPositions]);
 	const shouldShowMugQuickPlacements = Boolean(
 		activeProductKind === "mug" &&
-		availablePrintAreaPositions.length <= 1 &&
-		elements.length
+		availablePrintAreaPositions.length <= 1
 	);
 
 	const [isMobile, setIsMobile] = useState(false);
@@ -2517,7 +1404,7 @@ export default function CustomizeSelectedProduct() {
 	}, []);
 
 	useEffect(() => {
-		setMugQuickPlacementPreset((prev) => (prev === "front" ? prev : "front"));
+		setMugQuickPlacementPreset(DEFAULT_POD_MUG_CAMERA);
 	}, [activePrintAreaPosition, activeProductKind, product?._id]);
 
 	useEffect(() => {
@@ -2572,13 +1459,7 @@ export default function CustomizeSelectedProduct() {
 	}, [effectiveOccasionStylePreset]);
 
 	const { addToCart, openSidebar2 } = useCartContext();
-	const auth = isAuthenticated() || {};
-	const user = auth.user || null;
-	const token = auth.token || "";
 
-	// fallback user ID / token
-	const fallbackUserId = user?._id || "663539b4eb1a090ebd349d65";
-	const fallbackToken = token || "token";
 
 	// Refs for screenshot
 	const sliderRef = useRef(null);
@@ -2590,18 +1471,12 @@ export default function CustomizeSelectedProduct() {
 	const surfaceDraftsRef = useRef({});
 	const activePrintAreaRef = useRef("front");
 	const autoGeneratedSnapshotRef = useRef({});
-	const autoGeneratedLayoutSignatureRef = useRef({});
-	const refinedVisualFrameKeysRef = useRef({});
 	const lastAppliedPersonalizationSearchRef = useRef("");
 	const lastRequestedPersonalizationSearchRef = useRef("");
 
 	// For mobile text modal
-	const [textModalVisible, setTextModalVisible] = useState(false);
-	const [mobileTextInput, setMobileTextInput] = useState("");
-	const [mugQuickPlacementPreset, setMugQuickPlacementPreset] = useState("front");
 
 	// For separate "gallery" vs "camera"
-	const hiddenGalleryInputRef = useRef(null);
 	const hiddenCameraInputRef = useRef(null);
 	const copiedElementRef = useRef(null);
 	const pasteCountRef = useRef(0);
@@ -2638,12 +1513,14 @@ export default function CustomizeSelectedProduct() {
 					});
 					ReactPixel.track("CustomizeProduct", {
 						content_name: product?.title || product?.productName,
-						content_ids: [product?._id],
+						content_ids: commerceItem ? [commerceItem.item_id] : [],
 						content_type: "product",
 					});
 				}
 			} catch {}
-			acceptedFiles.forEach((file) => addImageElement(file));
+			void (async () => {
+				for (const file of acceptedFiles) await addImageElement(file);
+			})();
 		},
 	});
 
@@ -2657,7 +1534,6 @@ export default function CustomizeSelectedProduct() {
 	});
 	const [defaultTextAdded, setDefaultTextAdded] = useState(false);
 
-	const [showMobileButtons] = useState(true);
 
 	const [uploadingImage, setUploadingImage] = useState(false);
 
@@ -2668,8 +1544,7 @@ export default function CustomizeSelectedProduct() {
 		surfaceDraftsRef.current = {};
 		activePrintAreaRef.current = "front";
 		autoGeneratedSnapshotRef.current = {};
-		autoGeneratedLayoutSignatureRef.current = {};
-		refinedVisualFrameKeysRef.current = {};
+		setDesignStyles({});
 		setElements([]);
 		setSelectedElementId(null);
 		setInlineEditId(null);
@@ -2680,8 +1555,6 @@ export default function CustomizeSelectedProduct() {
 		setCatalogLayout(null);
 		setCatalogLayoutResolved(false);
 		setActivePrintAreaPosition("front");
-		setVisualPrintAreaFrames({});
-		setVisualPrintAreaFrameStatus({});
 		setSelectedColor(initialBootstrapColor);
 		setSelectedSize(initialBootstrapSize);
 		setSelectedScent(initialBootstrapScent);
@@ -2796,15 +1669,6 @@ export default function CustomizeSelectedProduct() {
 	}, [product?._id, product?.printifyProductDetails?.POD]);
 
 	useEffect(() => {
-		if (!product?._id) return;
-		ReactPixel.track("CustomizeProduct", {
-			content_name: product.title || product.productName,
-			content_ids: [product._id],
-			content_type: "product",
-		});
-	}, [product?._id, product?.productName, product?.title]);
-
-	useEffect(() => {
 		if (!product) return;
 		const queryParams = new URLSearchParams(location.search);
 		const resolvedSelection = resolveInitialPodVariantSelection(product, {
@@ -2869,6 +1733,22 @@ export default function CustomizeSelectedProduct() {
 		);
 	}, [activePrintAreaPosition]);
 
+	function applyDesignStyle(style) {
+		if (style === designStyle) return;
+		const position = activePrintAreaPosition;
+		const previous = JSON.parse(autoGeneratedSnapshotRef.current[position] || "[]");
+		const untouched = new Map(previous.map((layer) => [layer.id, JSON.stringify(layer)]));
+		setElements((current) =>
+			current.filter((layer) => untouched.get(layer.id) !== JSON.stringify(layer))
+		);
+		autoGeneratedSnapshotRef.current[position] = "[]";
+		setDesignStyles((current) => ({ ...current, [position]: style }));
+		setSelectedElementId(null);
+		setInlineEditId(null);
+		setDefaultTextAdded(style === "scratch");
+		if (style === "scratch") handleAdvancedModeChange(true);
+	}
+
 	function rememberAutoGeneratedSnapshot(
 		positionInput = activePrintAreaPosition,
 		elementsInput = []
@@ -2879,1461 +1759,88 @@ export default function CustomizeSelectedProduct() {
 		);
 	}
 
-	function buildAutoGeneratedDesignDrafts({
-		messageId = Date.now(),
-		iconId = messageId + 1,
-		boundsWidth = 0,
-		boundsHeight = 0,
-	} = {}) {
-		if (!product) return null;
-		const hasExplicitBounds =
-			Number(boundsWidth) > 0 && Number(boundsHeight) > 0;
-		const boundingRect = hasExplicitBounds
-			? {
-					width: Number(boundsWidth),
-					height: Number(boundsHeight),
-			  }
-			: printAreaRef.current
-				? printAreaRef.current.getBoundingClientRect()
-				: null;
-		if (!(boundingRect?.width > 0) || !(boundingRect?.height > 0)) return null;
-		const safeBounds = resolvePrintifySafeBounds(
-			boundingRect.width,
-			boundingRect.height,
-			printifySafeInsetPercent
-		);
-		const safeStartX = safeBounds.minX;
-		const safeStartY = safeBounds.minY;
-		const safeWidth = Math.max(120, safeBounds.maxX - safeBounds.minX);
-		const safeHeight = Math.max(90, safeBounds.maxY - safeBounds.minY);
-		const geometry = resolveAutoDesignGeometry(
-			product,
-			effectiveOccasionStylePreset
-		);
-		const isBagDesign = geometry.kind === "bag";
-		const isToteDesign = geometry.kind === "tote";
-		const isPillowDesign = geometry.kind === "pillow";
-		const isMagnetDesign = geometry.kind === "magnet";
-		const isCandleDesign = geometry.kind === "candle";
-		const isStandardAutoDesign =
-			!isBagDesign &&
-			!isToteDesign &&
-			!isPillowDesign &&
-			!isMagnetDesign &&
-			!isCandleDesign;
-		const toteMessageFontFactor = isToteDesign
-			? isMobile
-				? 0.335
-				: 0.345
-			: 0.36;
-		const toteMessageFontMin = isToteDesign ? (isMobile ? 18 : 20) : 16;
-		const toteMessageFontMax = isToteDesign ? (isMobile ? 34 : 40) : 28;
-		const toteIconFontFactor = isToteDesign ? (isMobile ? 0.62 : 0.66) : 0.54;
-		const toteIconFontMin = isToteDesign ? (isMobile ? 18 : 20) : 18;
-		const toteIconFontMax = isToteDesign ? (isMobile ? 28 : 34) : 30;
-		const pillowMessageFontFactor = isPillowDesign
-			? isMobile
-				? 0.176
-				: 0.188
-			: 0.36;
-		const pillowMessageFontMin = isPillowDesign ? (isMobile ? 18 : 20) : 16;
-		const pillowMessageFontMax = isPillowDesign ? (isMobile ? 32 : 40) : 28;
-		const pillowIconFontFactor = isPillowDesign
-			? isMobile
-				? 0.58
-				: 0.64
-			: 0.54;
-		const pillowIconFontMin = isPillowDesign ? (isMobile ? 18 : 20) : 18;
-		const pillowIconFontMax = isPillowDesign ? (isMobile ? 28 : 32) : 30;
-		const magnetMessageFontFactor = isMagnetDesign
-			? isMobile
-				? 0.29
-				: 0.305
-			: 0.36;
-		const magnetMessageFontMin = isMagnetDesign ? (isMobile ? 18 : 20) : 16;
-		const magnetMessageFontMax = isMagnetDesign ? (isMobile ? 40 : 52) : 28;
-		const magnetIconFontFactor = isMagnetDesign
-			? isMobile
-				? 0.66
-				: 0.72
-			: 0.54;
-		const magnetIconFontMin = isMagnetDesign ? (isMobile ? 18 : 20) : 18;
-		const magnetIconFontMax = isMagnetDesign ? (isMobile ? 32 : 40) : 30;
-		const bagWidthBoost = isBagDesign ? (isMobile ? 1.04 : 1) : 1;
-		const bagHeightBoost = isBagDesign ? (isMobile ? 1.06 : 1) : 1;
-		const bagIconBoost = isBagDesign ? (isMobile ? 1.04 : 1) : 1;
-		const candleMessageFontFactor = isCandleDesign
-			? isMobile
-				? 0.215
-				: 0.235
-			: 0.36;
-		const candleMessageFontMin = isCandleDesign ? (isMobile ? 16 : 20) : 16;
-		const candleMessageFontMax = isCandleDesign ? (isMobile ? 42 : 52) : 28;
-		const candleIconFontFactor = isCandleDesign ? (isMobile ? 0.64 : 0.7) : 0.54;
-		const candleIconFontMin = isCandleDesign ? (isMobile ? 15 : 18) : 18;
-		const candleIconFontMax = isCandleDesign ? (isMobile ? 28 : 34) : 30;
-		const standardMessageFontFactor = isMobile ? 0.35 : 0.37;
-		const standardMessageFontMin = isMobile ? 18 : 20;
-		const standardMessageFontMax = isMobile ? 40 : 48;
-		const standardIconFontFactor = isMobile ? 0.72 : 0.78;
-		const standardIconFontMin = isMobile ? 20 : 22;
-		const standardIconFontMax = isMobile ? 34 : 42;
-		const widthCapRatio = isBagDesign
-			? isMobile
-				? 0.88
-				: 0.84
-			: isToteDesign
-				? isMobile
-					? 0.84
-					: 0.86
-			: isPillowDesign
-				? isMobile
-					? 0.9
-					: 0.95
-			: isMagnetDesign
-				? isMobile
-					? 0.92
-					: 0.95
-			: isCandleDesign
-				? isMobile
-					? 0.88
-					: 0.98
-				: isStandardAutoDesign
-				? isMobile
-					? 0.88
-					: 0.9
-					: 0.8;
-		const minMessageWidth = isBagDesign
-			? 150
-			: isToteDesign
-				? isMobile
-					? 174
-					: 212
-			: isPillowDesign
-				? isMobile
-					? 176
-					: 270
-			: isMagnetDesign
-				? isMobile
-					? 184
-					: 258
-			: isCandleDesign
-				? isMobile
-					? 154
-					: 304
-				: isStandardAutoDesign
-					? isMobile
-						? 148
-						: 176
-					: 124;
-		const minMessageHeight = isBagDesign
-			? 56
-			: isToteDesign
-				? isMobile
-					? 88
-					: 104
-			: isPillowDesign
-				? isMobile
-					? 118
-					: 170
-			: isMagnetDesign
-				? isMobile
-					? 126
-					: 176
-			: isCandleDesign
-				? isMobile
-					? 154
-					: 282
-				: isStandardAutoDesign
-					? isMobile
-						? 58
-						: 72
-					: 48;
-		const minIconSize = isBagDesign
-			? 28
-			: isToteDesign
-				? isMobile
-					? 28
-					: 34
-			: isPillowDesign
-				? isMobile
-					? 28
-					: 34
-			: isMagnetDesign
-				? isMobile
-					? 32
-					: 40
-			: isCandleDesign
-				? isMobile
-					? 20
-					: 28
-				: isStandardAutoDesign
-					? isMobile
-						? 28
-						: 32
-					: 24;
-		const maxMessageWidth = Math.round(safeWidth * widthCapRatio);
-		let messageWidth = Math.min(
-			maxMessageWidth,
-			Math.max(
-				minMessageWidth,
-				Math.round(safeWidth * geometry.messageWidthRatio * bagWidthBoost)
-			)
-		);
-		let messageHeight = Math.min(
-			geometry.maxMessageHeight || 86,
-			Math.max(
-				minMessageHeight,
-				Math.round(safeHeight * geometry.messageHeightRatio * bagHeightBoost)
-			)
-		);
-		const baseMessageHeight = messageHeight;
-		let iconSize = Math.min(
-			geometry.maxIconSize || 44,
-			Math.max(
-				minIconSize,
-				Math.round(safeWidth * geometry.iconSizeRatio * bagIconBoost)
-			)
-		);
-		let messageFontSize = clampNumber(
-			Math.round(
-				messageHeight *
-					(isBagDesign
-						? isMobile
-							? 0.44
-							: 0.4
-						: isToteDesign
-							? toteMessageFontFactor
-						: isPillowDesign
-							? pillowMessageFontFactor
-						: isMagnetDesign
-							? magnetMessageFontFactor
-						: isCandleDesign
-							? candleMessageFontFactor
-							: standardMessageFontFactor)
-			),
-			isBagDesign
-				? 18
-				: isToteDesign
-					? toteMessageFontMin
-					: isPillowDesign
-						? pillowMessageFontMin
-					: isMagnetDesign
-						? magnetMessageFontMin
-						: isCandleDesign
-							? candleMessageFontMin
-							: standardMessageFontMin,
-			isBagDesign
-				? isMobile
-					? 32
-					: 30
-				: isToteDesign
-					? toteMessageFontMax
-					: isPillowDesign
-						? pillowMessageFontMax
-					: isMagnetDesign
-						? magnetMessageFontMax
-					: isCandleDesign
-						? candleMessageFontMax
-						: standardMessageFontMax
-		);
-		const iconFontSize = clampNumber(
-			Math.round(
-				iconSize *
-					(isToteDesign
-						? toteIconFontFactor
-					: isPillowDesign
-						? pillowIconFontFactor
-					: isMagnetDesign
-						? magnetIconFontFactor
-						: isCandleDesign
-							? candleIconFontFactor
-							: standardIconFontFactor)
-			),
-			isToteDesign
-				? toteIconFontMin
-				: isPillowDesign
-					? pillowIconFontMin
-				: isMagnetDesign
-					? magnetIconFontMin
-					: isCandleDesign
-						? candleIconFontMin
-						: standardIconFontMin,
-			isToteDesign
-				? toteIconFontMax
-				: isPillowDesign
-					? pillowIconFontMax
-				: isMagnetDesign
-					? magnetIconFontMax
-					: isCandleDesign
-						? candleIconFontMax
-						: standardIconFontMax
-		);
-		const messageLineHeight = isCandleDesign
-			? 0.96
-			: isPillowDesign
-				? 1.01
-				: isMagnetDesign
-					? 1.01
-					: 1.08;
-		const getMessagePaddingX = (targetWidth) =>
-			clampNumber(
-				isBagDesign
-					? Math.round(targetWidth * (isMobile ? 0.042 : 0.045))
-					: isToteDesign
-						? Math.round(targetWidth * (isMobile ? 0.042 : 0.046))
-					: isPillowDesign
-						? Math.round(targetWidth * (isMobile ? 0.026 : 0.03))
-					: isMagnetDesign
-						? Math.round(targetWidth * (isMobile ? 0.024 : 0.028))
-					: isCandleDesign
-						? Math.round(targetWidth * (isMobile ? 0.026 : 0.034))
-						: Number(effectiveOccasionStylePreset.paddingX) ||
-							Math.round(targetWidth * 0.055),
-				isBagDesign
-					? 9
-					: isToteDesign
-						? isMobile
-							? 8
-							: 10
-						: isPillowDesign
-							? isMobile
-								? 8
-								: 10
-							: isMagnetDesign
-								? isMobile
-									? 6
-									: 8
-								: isCandleDesign
-									? isMobile
-										? 6
-										: 10
-									: 8,
-				isBagDesign
-					? 16
-					: isToteDesign
-						? isMobile
-							? 16
-							: 20
-						: isPillowDesign
-							? isMobile
-								? 12
-								: 16
-							: isMagnetDesign
-								? isMobile
-									? 12
-									: 14
-								: isCandleDesign
-									? isMobile
-										? 12
-										: 18
-									: 20
-			);
-		const getMessagePaddingY = (targetHeight) =>
-			clampNumber(
-				isBagDesign
-					? Math.round(targetHeight * 0.08)
-					: isToteDesign
-						? Math.round(targetHeight * (isMobile ? 0.085 : 0.09))
-					: isPillowDesign
-						? Math.round(targetHeight * (isMobile ? 0.044 : 0.05))
-					: isMagnetDesign
-						? Math.round(targetHeight * (isMobile ? 0.038 : 0.044))
-					: isCandleDesign
-						? Math.round(targetHeight * (isMobile ? 0.036 : 0.05))
-						: Number(effectiveOccasionStylePreset.paddingY) ||
-							Math.round(targetHeight * 0.09),
-				isBagDesign
-					? 4
-					: isToteDesign
-						? isMobile
-							? 6
-							: 8
-						: isPillowDesign
-							? isMobile
-								? 6
-								: 8
-							: isMagnetDesign
-								? isMobile
-									? 4
-									: 6
-								: isCandleDesign
-									? isMobile
-										? 5
-										: 8
-									: 4,
-				isBagDesign
-					? 8
-					: isToteDesign
-						? isMobile
-							? 12
-							: 16
-						: isPillowDesign
-							? isMobile
-								? 9
-								: 12
-							: isMagnetDesign
-								? isMobile
-									? 10
-									: 12
-								: isCandleDesign
-									? isMobile
-										? 10
-										: 14
-									: 10
-			);
-		let estimatedPaddingX = getMessagePaddingX(messageWidth);
-		let estimatedPaddingY = getMessagePaddingY(messageHeight);
-		const ornamentReserve = (
-			String(effectiveOccasionStylePreset.ornamentLeft || "").trim() ? 1 : 0
-		) + (
-			String(effectiveOccasionStylePreset.ornamentRight || "").trim() ? 1 : 0
-		);
-		const fittedMessageTypography = fitAutoDesignMessageTypography({
-			text: buildGiftMessage(selectedOccasion, selectedGiftName),
-			fontSize: messageFontSize,
-			fontFamily: effectiveOccasionStylePreset.fontFamily,
-			fontWeight: effectiveOccasionStylePreset.fontWeight,
-			fontStyle: effectiveOccasionStylePreset.fontStyle,
-			width: messageWidth,
-			maxWidth: maxMessageWidth,
-			paddingX: estimatedPaddingX,
-			ornamentReserve,
-			minFontSize: isMobile ? 14 : 16,
-		});
-		messageWidth = fittedMessageTypography.width;
-		messageFontSize = fittedMessageTypography.fontSize;
-		estimatedPaddingX = getMessagePaddingX(messageWidth);
-		estimatedPaddingY = getMessagePaddingY(messageHeight);
-		const estimatedLineCount = estimateWrappedTextLineCount(
-			buildGiftMessage(selectedOccasion, selectedGiftName),
-			{
-				fontSize: messageFontSize,
-				fontFamily: effectiveOccasionStylePreset.fontFamily,
-				fontWeight: effectiveOccasionStylePreset.fontWeight,
-				fontStyle: effectiveOccasionStylePreset.fontStyle,
-				maxWidth:
-					messageWidth -
-					estimatedPaddingX * 2 -
-					Math.max(0, ornamentReserve * messageFontSize * 0.85),
-			}
-		);
-		const requiredMessageHeight = Math.round(
-			messageFontSize * messageLineHeight * estimatedLineCount +
-				estimatedPaddingY * 2 +
-				Math.max(6, messageFontSize * 0.24)
-		);
-		if (requiredMessageHeight > messageHeight) {
-			messageHeight = Math.min(
-				geometry.maxMessageHeight || requiredMessageHeight,
-				Math.max(messageHeight, requiredMessageHeight)
-			);
-		}
-		const messageX = safeStartX + Math.round((safeWidth - messageWidth) / 2);
-		const iconX = safeStartX + Math.round((safeWidth - iconSize) / 2);
-		const minMessageY = isPillowDesign
-			? safeStartY
-			: safeStartY + Math.max(0, iconSize - geometry.iconOverlapPx);
-		const baseMaxMessageY = safeStartY + safeHeight - baseMessageHeight;
-		const preferredMessageCenterY = isStandardAutoDesign
-			? safeStartY + safeHeight * geometry.messageCenterYRatio
-			: isMobile
-				? safeStartY + safeHeight * geometry.messageCenterYRatio
-				: safeStartY + safeHeight / 2;
-		const anchoredMessageY = clampNumber(
-			Math.round(preferredMessageCenterY - baseMessageHeight / 2),
-			minMessageY,
-			Math.max(minMessageY, baseMaxMessageY)
-		);
-		const maxMessageY = safeStartY + safeHeight - messageHeight;
-		const messageY = clampNumber(
-			anchoredMessageY,
-			minMessageY,
-			Math.max(minMessageY, maxMessageY)
-		);
-		const iconY = clampNumber(
-			isCandleDesign
-				? messageY + Math.round(messageHeight * (isMobile ? 0.14 : 0.145))
-				: isPillowDesign
-					? messageY + Math.round(messageHeight * (isMobile ? 0.16 : 0.155))
-				: isMagnetDesign
-					? messageY + Math.round(messageHeight * (isMobile ? 0.205 : 0.195))
-				: messageY - iconSize + geometry.iconOverlapPx,
-			safeStartY,
-			safeStartY + safeHeight - iconSize
-		);
-		const messageGradientStart =
-			effectiveOccasionStylePreset.messageGradientStart ||
-			effectiveOccasionStylePreset.backgroundColor;
-		const messageGradientEnd =
-			effectiveOccasionStylePreset.messageGradientEnd ||
-			effectiveOccasionStylePreset.backgroundColor;
-		const iconGradientStart =
-			effectiveOccasionStylePreset.accentBackgroundColor ||
-			effectiveOccasionStylePreset.messageGradientStart ||
-			"#ffffff";
-		const iconGradientEnd =
-			effectiveOccasionStylePreset.accentBackgroundColor2 ||
-			effectiveOccasionStylePreset.accentBackgroundColor ||
-			"#f3f4f6";
-
+	function buildDefaultArtwork(id = Date.now()) {
+		const frame = printAreaRef.current?.getBoundingClientRect();
+		if (!(frame?.width > 0 && frame?.height > 0)) return null;
+		const bounds = resolvePrintifySafeBounds(frame.width, frame.height, printifySafeInsetPercent);
+		const box = getPodArtworkPlacement(activeProductKind, bounds, activePrintAreaPosition);
+		const preset = effectiveOccasionStylePreset;
+		const text = buildGiftMessage(selectedOccasion, selectedGiftName);
+		const compact = box.width / box.height > 2.7;
 		return {
-			message: {
-				id: messageId,
-				type: "text",
-				text: buildGiftMessage(selectedOccasion, selectedGiftName),
-				color: effectiveOccasionStylePreset.textColor,
-				backgroundColor: effectiveOccasionStylePreset.backgroundColor,
-				backgroundImage: `linear-gradient(140deg, ${messageGradientStart} 0%, ${messageGradientEnd} 100%)`,
-				fontFamily: effectiveOccasionStylePreset.fontFamily,
-				fontSize: messageFontSize,
-				fontWeight: effectiveOccasionStylePreset.fontWeight,
-				fontStyle: effectiveOccasionStylePreset.fontStyle,
-				letterSpacing: effectiveOccasionStylePreset.letterSpacing || "0.08px",
-				textShadow:
-					effectiveOccasionStylePreset.textShadow ||
-					"0 1px 2px rgba(16, 33, 24, 0.16)",
-				borderRadius: isCandleDesign
-					? isMobile
-						? 22
-						: 30
-					: isPillowDesign
-						? isMobile
-							? 22
-							: 26
-					: isMagnetDesign
-						? isMobile
-							? 18
-							: 22
-					: effectiveOccasionStylePreset.borderRadius,
-				borderColor:
-					effectiveOccasionStylePreset.messageBorderColor ||
-					effectiveOccasionStylePreset.accentBorderColor ||
-					"rgba(31, 41, 55, 0.2)",
-				borderWidth: clampNumber(
-					Number(effectiveOccasionStylePreset.messageBorderWidth) || 2,
-					1,
-					4
-				),
-				boxShadow:
-					effectiveOccasionStylePreset.messageShadow ||
-					"0 6px 16px rgba(16, 33, 24, 0.12)",
-				lineHeight: isCandleDesign
-					? 0.96
-					: isPillowDesign
-						? 1.01
-						: isMagnetDesign
-							? 1.01
-							: 1.08,
-				paddingX: clampNumber(
-					estimatedPaddingX,
-					0,
-					60
-				),
-				paddingY: clampNumber(
-					estimatedPaddingY,
-					0,
-					40
-				),
-				ornamentLeft: effectiveOccasionStylePreset.ornamentLeft || "",
-				ornamentRight: effectiveOccasionStylePreset.ornamentRight || "",
-				ornamentColor:
-					effectiveOccasionStylePreset.ornamentColor ||
-					"rgba(16, 33, 24, 0.35)",
-				rotation: 0,
-				x: messageX,
-				y: messageY,
-				width: messageWidth,
-				height: messageHeight,
-				wasReset: false,
-				isAutoGenerated: true,
-				autoKind: "message",
-				preventWordBreak: true,
-			},
-			icon: {
-				id: iconId,
-				type: "text",
-				text:
-					effectiveOccasionStylePreset.accentIcon || selectedOccasionMeta.icon,
-				color: effectiveOccasionStylePreset.accentTextColor,
-				backgroundColor: effectiveOccasionStylePreset.accentBackgroundColor,
-				backgroundImage: `linear-gradient(145deg, ${iconGradientStart} 0%, ${iconGradientEnd} 100%)`,
-				fontFamily: effectiveOccasionStylePreset.fontFamily,
-				fontSize: iconFontSize,
-				fontWeight: "600",
-				fontStyle: "normal",
-				textShadow:
-					effectiveOccasionStylePreset.textShadow ||
-					"0 1px 2px rgba(16, 33, 24, 0.16)",
-				borderRadius: 999,
-				borderColor:
-					effectiveOccasionStylePreset.accentBorderColor ||
-					"rgba(31, 41, 55, 0.2)",
-				borderWidth: clampNumber(
-					Number(effectiveOccasionStylePreset.accentBorderWidth) || 2,
-					1,
-					3
-				),
-				boxShadow:
-					effectiveOccasionStylePreset.accentShadow ||
-					"0 5px 13px rgba(16, 33, 24, 0.1)",
-				paddingX: 1,
-				paddingY: 1,
-				lineHeight: 1,
-				rotation: 0,
-				x: iconX,
-				y: iconY,
-				width: iconSize,
-				height: iconSize,
-				wasReset: false,
-				isAutoGenerated: true,
-				autoKind: "icon",
-			},
+			id,
+			type: "text",
+			text,
+			color: preset.textColor,
+			fontFamily: preset.fontFamily,
+			fontWeight: preset.fontWeight,
+			fontStyle: preset.fontStyle,
+			fontSize: getPodArtworkFontSize({ ...box, message: text, occasion: selectedOccasion, name: selectedGiftName, style: preset.artworkStyle, compact }),
+			letterSpacing: preset.letterSpacing,
+			artworkStyle: preset.artworkStyle,
+			artworkAccentColor: preset.artworkAccentColor,
+			artworkSurfaceColor,
+			artworkOccasion: selectedOccasion,
+			artworkName: selectedGiftName,
+			artworkCompact: compact,
+			paddingX: 0,
+			paddingY: 0,
+			rotation: 0,
+			...box,
+			isAutoGenerated: true,
+			autoKind: "message",
 		};
 	}
 
 	useEffect(() => {
-		if (!catalogLayoutResolved || !product || !activePrintAreaKey) return undefined;
-		if (!shouldInferActiveVisualFrame) {
-			return undefined;
-		}
-		if (visualPrintAreaFrames[activeVisualFrameKey]) {
-			if (visualPrintAreaFrameStatus[activeVisualFrameKey] === "ready") {
-				return undefined;
-			}
-			setVisualPrintAreaFrameStatus((prev) => ({
-				...prev,
-				[activeVisualFrameKey]: "ready",
-			}));
-			return undefined;
-		}
-		if (
-			visualPrintAreaFrameStatus[activeVisualFrameKey] === "ready" ||
-			visualPrintAreaFrameStatus[activeVisualFrameKey] === "failed"
-		) {
-			return undefined;
-		}
-
-		let cancelled = false;
-		let frameId = null;
-		let nestedFrameId = null;
-
-		const failInference = () => {
-			if (cancelled) return;
-			setVisualPrintAreaFrameStatus((prev) => {
-				if (prev[activeVisualFrameKey] === "failed") return prev;
-				return {
-					...prev,
-					[activeVisualFrameKey]: "failed",
-				};
+		if (!product || !catalogLayoutResolved || designStyle === "scratch") return;
+		const frame = printAreaRef.current;
+		if (!frame) return;
+		const position = normalizePrintAreaPosition(activePrintAreaPosition);
+		let frameId;
+		const syncArtwork = () => {
+			window.cancelAnimationFrame(frameId);
+			frameId = window.requestAnimationFrame(() => {
+				setElements((current) => {
+					const snapshot = JSON.parse(autoGeneratedSnapshotRef.current[position] || "[]")[0];
+					const layer = current.find((entry) => entry.autoKind === "message");
+					const untouched = layer && snapshot && JSON.stringify(layer) === JSON.stringify(snapshot);
+					if ((layer && !untouched) || (!layer && defaultTextAdded)) return current;
+					const fresh = buildDefaultArtwork(layer?.id);
+					if (!fresh || (untouched && JSON.stringify(fresh) === JSON.stringify(layer))) return current;
+					rememberAutoGeneratedSnapshot(position, [fresh]);
+					return layer
+						? current.map((entry) => entry.id === layer.id ? fresh : entry)
+						: [fresh, ...current];
+				});
 			});
 		};
-
-		const runInference = async () => {
-			const overlayRect = designOverlayRef.current?.getBoundingClientRect();
-			if (!(overlayRect?.width > 0) || !(overlayRect?.height > 0)) {
-				frameId = window.requestAnimationFrame(() => {
-					nestedFrameId = window.requestAnimationFrame(() => {
-						void runInference();
-					});
-				});
-				return;
-			}
-
-			const baseFrameRect = buildFramePixelRectFromPercent(
-				basePrintAreaFrame,
-				overlayRect.width,
-				overlayRect.height
-			);
-			if (!(baseFrameRect.width > 0) || !(baseFrameRect.height > 0)) {
-				failInference();
-				return;
-			}
-
-			const drafts = buildAutoGeneratedDesignDrafts({
-				messageId: 1,
-				iconId: 2,
-				boundsWidth: baseFrameRect.width,
-				boundsHeight: baseFrameRect.height,
-			});
-			const draftBounds = drafts
-				? getCombinedElementBounds([drafts.message, drafts.icon])
-				: null;
-			if (!(draftBounds?.width > 0) || !(draftBounds?.height > 0)) {
-				failInference();
-				return;
-			}
-
-			try {
-				const inferredFrame = await inferDynamicPrintAreaFrameFromReferenceImages({
-					baseImageSrc: activeSurfaceMockupImage?.src || "",
-					referenceImageUrls: defaultDesignReferenceImageUrls,
-					containerWidth: overlayRect.width,
-					containerHeight: overlayRect.height,
-					relativeDesignBounds: {
-						x: draftBounds.x / baseFrameRect.width,
-						y: draftBounds.y / baseFrameRect.height,
-						width: draftBounds.width / baseFrameRect.width,
-						height: draftBounds.height / baseFrameRect.height,
-					},
-				});
-				if (cancelled) return;
-				if (!inferredFrame) {
-					failInference();
-					return;
-				}
-				setVisualPrintAreaFrames((prev) => ({
-					...prev,
-					[activeVisualFrameKey]: inferredFrame,
-				}));
-				setVisualPrintAreaFrameStatus((prev) => ({
-					...prev,
-					[activeVisualFrameKey]: "ready",
-				}));
-			} catch (error) {
-				console.warn("Failed inferring POD print-area frame from reference images:", {
-					productId: product?._id || null,
-					variantId: activeVariantId || null,
-					position: activePrintAreaKey,
-					message: error?.message || "Unknown error",
-				});
-				failInference();
-			}
-		};
-
-		if (visualPrintAreaFrameStatus[activeVisualFrameKey] !== "pending") {
-			setVisualPrintAreaFrameStatus((prev) => ({
-				...prev,
-				[activeVisualFrameKey]: "pending",
-			}));
-		}
-		frameId = window.requestAnimationFrame(() => {
-			nestedFrameId = window.requestAnimationFrame(() => {
-				void runInference();
-			});
-		});
-
+		syncArtwork();
+		const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncArtwork) : null;
+		observer?.observe(frame);
 		return () => {
-			cancelled = true;
-			if (frameId) {
-				window.cancelAnimationFrame(frameId);
-			}
-			if (nestedFrameId) {
-				window.cancelAnimationFrame(nestedFrameId);
-			}
+			observer?.disconnect();
+			window.cancelAnimationFrame(frameId);
 		};
 	}, [
-		activePrintAreaKey,
-		activeSurfaceMockupImage,
-		activeVariantId,
-		activeVisualFrameKey,
-		basePrintAreaFrame,
-		catalogLayoutResolved,
-		defaultDesignReferenceImageUrls,
-		printifySafeInsetPercent,
-		product,
-		shouldInferActiveVisualFrame,
-		visualPrintAreaFrames,
-		visualPrintAreaFrameStatus,
-	]);
-
-	/**
-	 * 2) Add a default text box in the middle
-	 */
-	useEffect(() => {
-		if (!catalogLayoutResolved || !product || defaultTextAdded) return;
-		if (
-			shouldInferActiveVisualFrame &&
-			!["ready", "failed"].includes(activeVisualFrameStatus)
-		) {
-			return;
-		}
-
-		let frameId = null;
-		let nestedFrameId = null;
-		const applyDefaultDrafts = () => {
-			const drafts = buildAutoGeneratedDesignDrafts();
-			if (!drafts) return;
-			const next = [drafts.message, drafts.icon];
-			rememberAutoGeneratedSnapshot(activePrintAreaPosition, next);
-			setElements((prev) => {
-				const prevComparable = JSON.stringify(prev);
-				const nextComparable = JSON.stringify(next);
-				return prevComparable === nextComparable ? prev : next;
-			});
-			setSelectedElementId(null);
-			setDefaultTextAdded((prev) => (prev ? prev : true));
-		};
-
-		if (typeof window === "undefined") {
-			applyDefaultDrafts();
-			return undefined;
-		}
-		frameId = window.requestAnimationFrame(() => {
-			nestedFrameId = window.requestAnimationFrame(() => {
-				applyDefaultDrafts();
-			});
-		});
-
-		return () => {
-			if (frameId) {
-				window.cancelAnimationFrame(frameId);
-			}
-			if (nestedFrameId) {
-				window.cancelAnimationFrame(nestedFrameId);
-			}
-		};
-	}, [
-		activeVisualFrameStatus,
 		activePrintAreaPosition,
+		activeProductKind,
 		catalogLayoutResolved,
 		defaultTextAdded,
+		designStyle,
 		effectiveOccasionStylePreset,
 		printAreaFrame,
-		product,
-		selectedGiftName,
-		selectedOccasionMeta.icon,
-		selectedOccasion,
 		printifySafeInsetPercent,
-		shouldInferActiveVisualFrame,
-	]);
-
-	useEffect(() => {
-		if (
-			!catalogLayoutResolved ||
-			!product ||
-			!defaultTextAdded ||
-			activeVisualFrameStatus !== "ready" ||
-			!activeVisualFrameOverride ||
-			refinedVisualFrameKeysRef.current[activeVisualFrameKey]
-		) {
-			return undefined;
-		}
-		if (!elements.length || !elements.every((item) => item.isAutoGenerated)) {
-			return undefined;
-		}
-		if (!shouldInferActiveVisualFrame) {
-			refinedVisualFrameKeysRef.current[activeVisualFrameKey] = true;
-			return undefined;
-		}
-
-		let cancelled = false;
-		let frameId = null;
-
-		const refineFrame = async () => {
-			const overlayRect = designOverlayRef.current?.getBoundingClientRect();
-			const printAreaRect = printAreaRef.current?.getBoundingClientRect();
-			if (
-				!(overlayRect?.width > 0) ||
-				!(overlayRect?.height > 0) ||
-				!(printAreaRect?.width > 0) ||
-				!(printAreaRect?.height > 0)
-			) {
-				frameId = window.requestAnimationFrame(() => {
-					void refineFrame();
-				});
-				return;
-			}
-
-			const combinedBounds = getCombinedElementBounds(elements);
-			if (!(combinedBounds?.width > 0) || !(combinedBounds?.height > 0)) {
-				refinedVisualFrameKeysRef.current[activeVisualFrameKey] = true;
-				return;
-			}
-
-			try {
-				const refinedFrame = await inferDynamicPrintAreaFrameFromReferenceImages({
-					baseImageSrc: activeSurfaceMockupImage?.src || "",
-					referenceImageUrls: defaultDesignReferenceImageUrls,
-					containerWidth: overlayRect.width,
-					containerHeight: overlayRect.height,
-					relativeDesignBounds: {
-						x: combinedBounds.x / printAreaRect.width,
-						y: combinedBounds.y / printAreaRect.height,
-						width: combinedBounds.width / printAreaRect.width,
-						height: combinedBounds.height / printAreaRect.height,
-					},
-				});
-				if (cancelled) return;
-				refinedVisualFrameKeysRef.current[activeVisualFrameKey] = true;
-				if (!refinedFrame) return;
-				if (getFrameDifferenceScore(refinedFrame, activeVisualFrameOverride) < 1.5) {
-					return;
-				}
-
-				const tunedRefinedFrame = tunePodVisualPrintAreaFrame(
-					refinedFrame,
-					product || {},
-					activePrintAreaPosition
-				);
-				const refinedFrameRect = buildFramePixelRectFromPercent(
-					tunedRefinedFrame,
-					overlayRect.width,
-					overlayRect.height
-				);
-				if (!(refinedFrameRect.width > 0) || !(refinedFrameRect.height > 0)) {
-					return;
-				}
-
-				const currentIds = elements.reduce((accumulator, item) => {
-					if (item.autoKind === "message") accumulator.messageId = item.id;
-					if (item.autoKind === "icon") accumulator.iconId = item.id;
-					return accumulator;
-				}, {});
-				const drafts = buildAutoGeneratedDesignDrafts({
-					messageId: currentIds.messageId || Date.now(),
-					iconId: currentIds.iconId || Date.now() + 1,
-					boundsWidth: refinedFrameRect.width,
-					boundsHeight: refinedFrameRect.height,
-				});
-				if (!drafts) return;
-				const next = [drafts.message, drafts.icon];
-				rememberAutoGeneratedSnapshot(activePrintAreaPosition, next);
-				setVisualPrintAreaFrames((prev) => {
-					const currentFrame = prev[activeVisualFrameKey];
-					if (
-						currentFrame &&
-						JSON.stringify(currentFrame) === JSON.stringify(refinedFrame)
-					) {
-						return prev;
-					}
-					return {
-						...prev,
-						[activeVisualFrameKey]: refinedFrame,
-					};
-				});
-				setElements((prev) => {
-					const prevComparable = JSON.stringify(prev);
-					const nextComparable = JSON.stringify(next);
-					return prevComparable === nextComparable ? prev : next;
-				});
-			} catch (error) {
-				console.warn("Failed refining POD visual frame:", {
-					productId: product?._id || null,
-					variantId: activeVariantId || null,
-					position: activePrintAreaKey,
-					message: error?.message || "Unknown error",
-				});
-				refinedVisualFrameKeysRef.current[activeVisualFrameKey] = true;
-			}
-		};
-
-		frameId = window.requestAnimationFrame(() => {
-			void refineFrame();
-		});
-
-		return () => {
-			cancelled = true;
-			if (frameId) {
-				window.cancelAnimationFrame(frameId);
-			}
-		};
-	}, [
-		activePrintAreaKey,
-		activePrintAreaPosition,
-		activeSurfaceMockupImage,
-		activeVariantId,
-		activeVisualFrameKey,
-		activeVisualFrameOverride,
-		activeVisualFrameStatus,
-		catalogLayoutResolved,
-		defaultDesignReferenceImageUrls,
-		defaultTextAdded,
-		elements,
-		product,
-		shouldInferActiveVisualFrame,
-	]);
-
-	useEffect(() => {
-		if (!catalogLayoutResolved || !product || !defaultTextAdded) return;
-		const position = normalizePrintAreaPosition(activePrintAreaPosition || "front");
-		const autoMessage = buildGiftMessage(selectedOccasion, selectedGiftName);
-		const autoIcon =
-			effectiveOccasionStylePreset.accentIcon || selectedOccasionMeta.icon;
-		const messageGradientStart =
-			effectiveOccasionStylePreset.messageGradientStart ||
-			effectiveOccasionStylePreset.backgroundColor;
-		const messageGradientEnd =
-			effectiveOccasionStylePreset.messageGradientEnd ||
-			effectiveOccasionStylePreset.backgroundColor;
-		const iconGradientStart =
-			effectiveOccasionStylePreset.accentBackgroundColor ||
-			effectiveOccasionStylePreset.messageGradientStart ||
-			"#ffffff";
-		const iconGradientEnd =
-			effectiveOccasionStylePreset.accentBackgroundColor2 ||
-			effectiveOccasionStylePreset.accentBackgroundColor ||
-			"#f3f4f6";
-		const productKind = getPodProductKindForDefaultDesign(product || {});
-		const isBagAutoDesign = productKind === "bag";
-		const isToteAutoDesign = productKind === "tote";
-		const isPillowAutoDesign = productKind === "pillow";
-		const isMagnetAutoDesign = productKind === "magnet";
-		const isCandleAutoDesign = productKind === "candle";
-		const isStandardAutoDesign =
-			!isBagAutoDesign &&
-			!isToteAutoDesign &&
-			!isPillowAutoDesign &&
-			!isMagnetAutoDesign &&
-			!isCandleAutoDesign;
-		const toteMessageFontFactor = isToteAutoDesign
-			? isMobile
-				? 0.335
-				: 0.345
-			: 0.36;
-		const toteMessageFontMin = isToteAutoDesign ? (isMobile ? 18 : 20) : 16;
-		const toteMessageFontMax = isToteAutoDesign ? (isMobile ? 34 : 40) : 28;
-		const toteIconFontFactor = isToteAutoDesign
-			? isMobile
-				? 0.62
-				: 0.66
-			: 0.54;
-		const toteIconFontMin = isToteAutoDesign ? (isMobile ? 18 : 20) : 18;
-		const toteIconFontMax = isToteAutoDesign ? (isMobile ? 28 : 34) : 30;
-		const pillowMessageFontFactor = isPillowAutoDesign
-			? isMobile
-				? 0.176
-				: 0.188
-			: 0.36;
-		const pillowMessageFontMin = isPillowAutoDesign ? (isMobile ? 18 : 20) : 16;
-		const pillowMessageFontMax = isPillowAutoDesign ? (isMobile ? 32 : 40) : 28;
-		const pillowIconFontFactor = isPillowAutoDesign
-			? isMobile
-				? 0.58
-				: 0.64
-			: 0.54;
-		const pillowIconFontMin = isPillowAutoDesign ? (isMobile ? 18 : 20) : 18;
-		const pillowIconFontMax = isPillowAutoDesign ? (isMobile ? 28 : 32) : 30;
-		const magnetMessageFontFactor = isMagnetAutoDesign
-			? isMobile
-				? 0.29
-				: 0.305
-			: 0.36;
-		const magnetMessageFontMin = isMagnetAutoDesign ? (isMobile ? 18 : 20) : 16;
-		const magnetMessageFontMax = isMagnetAutoDesign ? (isMobile ? 40 : 52) : 28;
-		const magnetIconFontFactor = isMagnetAutoDesign
-			? isMobile
-				? 0.66
-				: 0.72
-			: 0.54;
-		const magnetIconFontMin = isMagnetAutoDesign ? (isMobile ? 18 : 20) : 18;
-		const magnetIconFontMax = isMagnetAutoDesign ? (isMobile ? 32 : 40) : 30;
-		const candleMessageFontFactor = isCandleAutoDesign
-			? isMobile
-				? 0.215
-				: 0.235
-			: 0.36;
-		const candleMessageFontMin = isCandleAutoDesign ? (isMobile ? 16 : 20) : 16;
-		const candleMessageFontMax = isCandleAutoDesign ? (isMobile ? 42 : 52) : 28;
-		const candleIconFontFactor = isCandleAutoDesign
-			? isMobile
-				? 0.64
-				: 0.7
-			: 0.54;
-		const candleIconFontMin = isCandleAutoDesign ? (isMobile ? 15 : 18) : 18;
-		const candleIconFontMax = isCandleAutoDesign ? (isMobile ? 28 : 34) : 30;
-		const standardMessageFontFactor = isMobile ? 0.35 : 0.37;
-		const standardMessageFontMin = isMobile ? 18 : 20;
-		const standardMessageFontMax = isMobile ? 40 : 48;
-		const standardIconFontFactor = isMobile ? 0.72 : 0.78;
-		const standardIconFontMin = isMobile ? 20 : 22;
-		const standardIconFontMax = isMobile ? 34 : 42;
-		setElements((prev) => {
-			if (!prev.length || !prev.every((item) => item.isAutoGenerated)) {
-				return prev;
-			}
-			const currentComparable = JSON.stringify(prev);
-			const lastAutoSnapshot = autoGeneratedSnapshotRef.current[position];
-			if (lastAutoSnapshot && currentComparable !== lastAutoSnapshot) {
-				return prev;
-			}
-			const currentIds = prev.reduce(
-				(accumulator, item) => {
-					if (item.autoKind === "message") accumulator.messageId = item.id;
-					if (item.autoKind === "icon") accumulator.iconId = item.id;
-					return accumulator;
-				},
-				{}
-			);
-			const printAreaRect = printAreaRef.current?.getBoundingClientRect();
-			const rebuiltDrafts =
-				printAreaRect?.width > 0 && printAreaRect?.height > 0
-					? buildAutoGeneratedDesignDrafts({
-							messageId: currentIds.messageId || Date.now(),
-							iconId: currentIds.iconId || Date.now() + 1,
-							boundsWidth: printAreaRect.width,
-							boundsHeight: printAreaRect.height,
-						})
-					: null;
-			const next = rebuiltDrafts
-				? [rebuiltDrafts.message, rebuiltDrafts.icon]
-				: prev.map((item) => {
-				if (item.type !== "text" || !item.isAutoGenerated) return item;
-				if (item.autoKind === "icon") {
-					return {
-						...item,
-						text: autoIcon,
-						color: effectiveOccasionStylePreset.accentTextColor,
-						backgroundColor: effectiveOccasionStylePreset.accentBackgroundColor,
-						backgroundImage: `linear-gradient(145deg, ${iconGradientStart} 0%, ${iconGradientEnd} 100%)`,
-						fontFamily: effectiveOccasionStylePreset.fontFamily,
-						fontSize: clampNumber(
-							Math.round(
-								(item.height || 36) *
-									(isToteAutoDesign
-										? toteIconFontFactor
-										: isPillowAutoDesign
-											? pillowIconFontFactor
-										: isMagnetAutoDesign
-											? magnetIconFontFactor
-										: isCandleAutoDesign
-											? candleIconFontFactor
-											: standardIconFontFactor)
-							),
-							isToteAutoDesign
-								? toteIconFontMin
-								: isPillowAutoDesign
-									? pillowIconFontMin
-								: isMagnetAutoDesign
-									? magnetIconFontMin
-									: isCandleAutoDesign
-										? candleIconFontMin
-										: standardIconFontMin,
-							isToteAutoDesign
-								? toteIconFontMax
-								: isPillowAutoDesign
-									? pillowIconFontMax
-								: isMagnetAutoDesign
-									? magnetIconFontMax
-									: isCandleAutoDesign
-										? candleIconFontMax
-										: standardIconFontMax
-						),
-						fontWeight: "600",
-						fontStyle: "normal",
-						textShadow:
-							effectiveOccasionStylePreset.textShadow ||
-							"0 1px 2px rgba(16, 33, 24, 0.16)",
-						borderRadius: 999,
-						borderColor:
-							effectiveOccasionStylePreset.accentBorderColor ||
-							"rgba(31, 41, 55, 0.2)",
-						borderWidth: clampNumber(
-							Number(effectiveOccasionStylePreset.accentBorderWidth) || 2,
-							1,
-							3
-						),
-						boxShadow:
-							effectiveOccasionStylePreset.accentShadow ||
-							"0 5px 13px rgba(16, 33, 24, 0.1)",
-						paddingX: 1,
-						paddingY: 1,
-						lineHeight: 1,
-					};
-				}
-				return {
-					...item,
-					text: autoMessage,
-					color: effectiveOccasionStylePreset.textColor,
-					backgroundColor: effectiveOccasionStylePreset.backgroundColor,
-					backgroundImage: `linear-gradient(140deg, ${messageGradientStart} 0%, ${messageGradientEnd} 100%)`,
-					fontFamily: effectiveOccasionStylePreset.fontFamily,
-					fontSize: clampNumber(
-						Math.round(
-								(item.height || 56) *
-									(isBagAutoDesign
-										? isMobile
-											? 0.44
-											: 0.4
-										: isToteAutoDesign
-											? toteMessageFontFactor
-										: isPillowAutoDesign
-											? pillowMessageFontFactor
-										: isMagnetAutoDesign
-											? magnetMessageFontFactor
-										: isCandleAutoDesign
-											? candleMessageFontFactor
-											: standardMessageFontFactor)
-						),
-						isBagAutoDesign
-							? 18
-							: isToteAutoDesign
-								? toteMessageFontMin
-								: isPillowAutoDesign
-									? pillowMessageFontMin
-								: isMagnetAutoDesign
-									? magnetMessageFontMin
-								: isCandleAutoDesign
-									? candleMessageFontMin
-									: standardMessageFontMin,
-						isBagAutoDesign
-							? isMobile
-								? 32
-								: 30
-							: isToteAutoDesign
-								? toteMessageFontMax
-								: isPillowAutoDesign
-									? pillowMessageFontMax
-								: isMagnetAutoDesign
-									? magnetMessageFontMax
-								: isCandleAutoDesign
-									? candleMessageFontMax
-									: standardMessageFontMax
-					),
-					fontWeight: effectiveOccasionStylePreset.fontWeight,
-					fontStyle: effectiveOccasionStylePreset.fontStyle,
-					letterSpacing: effectiveOccasionStylePreset.letterSpacing || "0.08px",
-					textShadow:
-						effectiveOccasionStylePreset.textShadow ||
-						"0 1px 2px rgba(16, 33, 24, 0.16)",
-					borderRadius: isCandleAutoDesign
-						? isMobile
-							? 22
-							: 30
-						: isPillowAutoDesign
-							? isMobile
-								? 22
-								: 26
-						: isMagnetAutoDesign
-							? isMobile
-								? 18
-								: 22
-						: effectiveOccasionStylePreset.borderRadius,
-					borderColor:
-						effectiveOccasionStylePreset.messageBorderColor ||
-						effectiveOccasionStylePreset.accentBorderColor ||
-						"rgba(31, 41, 55, 0.2)",
-					borderWidth: clampNumber(
-						Number(effectiveOccasionStylePreset.messageBorderWidth) || 2,
-						1,
-						4
-					),
-					boxShadow:
-						effectiveOccasionStylePreset.messageShadow ||
-						"0 6px 16px rgba(16, 33, 24, 0.12)",
-					paddingX: clampNumber(
-						isBagAutoDesign
-							? Math.round((item.width || 180) * (isMobile ? 0.042 : 0.045))
-							: isToteAutoDesign
-								? Math.round((item.width || 180) * (isMobile ? 0.042 : 0.046))
-							: isPillowAutoDesign
-								? Math.round((item.width || 180) * (isMobile ? 0.026 : 0.03))
-							: isMagnetAutoDesign
-								? Math.round((item.width || 180) * (isMobile ? 0.024 : 0.028))
-							: isCandleAutoDesign
-								? Math.round((item.width || 180) * (isMobile ? 0.026 : 0.034))
-							: Number(effectiveOccasionStylePreset.paddingX) ||
-								Math.round((item.width || 180) * 0.055),
-						isBagAutoDesign
-							? 9
-							: isToteAutoDesign
-								? (isMobile ? 8 : 10)
-								: isPillowAutoDesign
-									? (isMobile ? 8 : 10)
-								: isMagnetAutoDesign
-									? (isMobile ? 6 : 8)
-								: isCandleAutoDesign
-									? (isMobile ? 6 : 10)
-									: 8,
-						isBagAutoDesign
-							? 16
-							: isToteAutoDesign
-								? (isMobile ? 16 : 20)
-							: isPillowAutoDesign
-								? (isMobile ? 12 : 16)
-								: isMagnetAutoDesign
-									? (isMobile ? 12 : 14)
-								: isCandleAutoDesign
-									? (isMobile ? 12 : 18)
-									: 20
-					),
-					paddingY: clampNumber(
-						isBagAutoDesign
-							? Math.round((item.height || 56) * 0.08)
-							: isToteAutoDesign
-								? Math.round((item.height || 56) * (isMobile ? 0.085 : 0.09))
-							: isPillowAutoDesign
-								? Math.round((item.height || 56) * (isMobile ? 0.044 : 0.05))
-							: isMagnetAutoDesign
-								? Math.round((item.height || 56) * (isMobile ? 0.038 : 0.044))
-							: isCandleAutoDesign
-								? Math.round((item.height || 56) * (isMobile ? 0.036 : 0.05))
-							: Number(effectiveOccasionStylePreset.paddingY) ||
-								Math.round((item.height || 56) * 0.09),
-						isBagAutoDesign
-							? 4
-							: isToteAutoDesign
-								? (isMobile ? 6 : 8)
-								: isPillowAutoDesign
-									? (isMobile ? 6 : 8)
-								: isMagnetAutoDesign
-									? (isMobile ? 4 : 6)
-								: isCandleAutoDesign
-									? (isMobile ? 5 : 8)
-									: 4,
-						isBagAutoDesign
-							? 8
-							: isToteAutoDesign
-								? (isMobile ? 12 : 16)
-							: isPillowAutoDesign
-								? (isMobile ? 9 : 12)
-								: isMagnetAutoDesign
-									? (isMobile ? 10 : 12)
-								: isCandleAutoDesign
-									? (isMobile ? 10 : 14)
-									: 10
-					),
-					lineHeight: isCandleAutoDesign
-						? 0.96
-						: isPillowAutoDesign
-							? 1.01
-						: isMagnetAutoDesign
-							? 1.01
-							: 1.08,
-					ornamentLeft: effectiveOccasionStylePreset.ornamentLeft || "",
-					ornamentRight: effectiveOccasionStylePreset.ornamentRight || "",
-					ornamentColor:
-						effectiveOccasionStylePreset.ornamentColor ||
-						"rgba(16, 33, 24, 0.35)",
-					preventWordBreak: true,
-				};
-			});
-			const nextComparable = JSON.stringify(next);
-			rememberAutoGeneratedSnapshot(position, next);
-			return currentComparable === nextComparable ? prev : next;
-		});
-	}, [
-		activePrintAreaPosition,
-		catalogLayoutResolved,
-		defaultTextAdded,
-		effectiveOccasionStylePreset,
 		product,
 		selectedGiftName,
 		selectedOccasion,
-		selectedOccasionMeta.icon,
-		printifySafeInsetPercent,
 	]);
 
 	useEffect(() => {
-		if (
-			!catalogLayoutResolved ||
-			!product ||
-			!defaultTextAdded ||
-			typeof ResizeObserver === "undefined"
-		) {
-			return undefined;
+		if (!defaultTextAdded && elements.some((entry) => entry.autoKind === "message")) {
+			setDefaultTextAdded(true);
 		}
-		const node = printAreaRef.current;
-		if (!node) return undefined;
-
-		let frameId = null;
-
-		const syncAutoGeneratedLayout = () => {
-			const currentElements = Array.isArray(elementsRef.current)
-				? elementsRef.current
-				: [];
-			if (
-				!currentElements.length ||
-				!currentElements.every((item) => item.isAutoGenerated)
-			) {
-				return;
-			}
-			if (
-				shouldInferActiveVisualFrame &&
-				!["ready", "failed"].includes(activeVisualFrameStatus)
-			) {
-				return;
-			}
-			const position = normalizePrintAreaPosition(
-				activePrintAreaPosition || "front"
-			);
-			const currentComparable = JSON.stringify(currentElements);
-			const lastAutoSnapshot = autoGeneratedSnapshotRef.current[position];
-			if (lastAutoSnapshot && currentComparable !== lastAutoSnapshot) {
-				return;
-			}
-
-			const rect = node.getBoundingClientRect();
-			if (!(rect.width > 0) || !(rect.height > 0)) {
-				return;
-			}
-
-			const nextSignature = [
-				position,
-				Math.round(rect.width),
-				Math.round(rect.height),
-				isMobile ? "mobile" : "desktop",
-				activeVisualFrameStatus,
-				String(activeVariantId || "default"),
-				selectedOccasion || "",
-				selectedGiftName || "",
-			].join(":");
-			if (autoGeneratedLayoutSignatureRef.current[position] === nextSignature) {
-				return;
-			}
-
-			const ids = currentElements.reduce(
-				(accumulator, item) => {
-					if (item.autoKind === "message") accumulator.messageId = item.id;
-					if (item.autoKind === "icon") accumulator.iconId = item.id;
-					return accumulator;
-				},
-				{}
-			);
-			const drafts = buildAutoGeneratedDesignDrafts({
-				messageId: ids.messageId || Date.now(),
-				iconId: ids.iconId || Date.now() + 1,
-				boundsWidth: rect.width,
-				boundsHeight: rect.height,
-			});
-			if (!drafts) return;
-
-			const next = [drafts.message, drafts.icon];
-			const nextComparable = JSON.stringify(next);
-			autoGeneratedLayoutSignatureRef.current[position] = nextSignature;
-			if (currentComparable === nextComparable) {
-				return;
-			}
-			rememberAutoGeneratedSnapshot(position, next);
-			setElements((prev) => {
-				const prevComparable = JSON.stringify(prev);
-				return prevComparable === nextComparable ? prev : next;
-			});
-		};
-
-		const queueSync = () => {
-			if (frameId) {
-				window.cancelAnimationFrame(frameId);
-			}
-			frameId = window.requestAnimationFrame(() => {
-				syncAutoGeneratedLayout();
-			});
-		};
-
-		queueSync();
-		const observer = new ResizeObserver(() => {
-			queueSync();
-		});
-		observer.observe(node);
-
-		return () => {
-			if (frameId) {
-				window.cancelAnimationFrame(frameId);
-			}
-			observer.disconnect();
-		};
-	}, [
-		activePrintAreaPosition,
-		activeVariantId,
-		activeVisualFrameStatus,
-		catalogLayoutResolved,
-		defaultTextAdded,
-		isMobile,
-		product,
-		selectedGiftName,
-		selectedOccasion,
-		shouldInferActiveVisualFrame,
-	]);
+	}, [defaultTextAdded, elements]);
 
 	/**
 	 * 3) Whenever color/size/scent changes => update variant_id
@@ -4502,125 +2009,29 @@ export default function CustomizeSelectedProduct() {
 	}
 
 	const addImageElement = async (file) => {
-		// if .mov => error
-		if (
-			file.type?.toLowerCase().includes("video") ||
-			file.name?.toLowerCase().endsWith(".mov")
-		) {
-			messageApi.error(
-				"This file is a video/Live Photo. Please select a standard image."
-			);
+		if (!file || !printAreaRef.current) return;
+		if (/^video\//i.test(file.type) || /\.mov$/i.test(file.name || "")) {
+			messageApi.warning("Choose a photo rather than a video or Live Photo.");
+			return;
+		}
+		if (file.size > 30 * 1024 * 1024) {
+			messageApi.warning("Choose an image under 30 MB.");
 			return;
 		}
 		setUploadingImage(true);
 		try {
-			// 1) heic => jpeg
-			let workingFile = await convertHeicToJpegIfNeeded(file);
-
-			// 2) direct
-			try {
-				await uploadDirectly(workingFile);
-			} catch (err1) {
-				console.warn("Direct upload failed; try resizing...", err1);
-				try {
-					await handleImageResizingThenUpload(workingFile);
-				} catch (err2) {
-					console.warn("Resizing failed; fallback to canvas...", err2);
-					try {
-						const fallbackFile = await fallbackCanvasConvert(workingFile);
-						await uploadDirectly(fallbackFile);
-					} catch (err3) {
-						console.warn(
-							"Canvas fallback also failed; try dom-to-image...",
-							err3
-						);
-						try {
-							const fallbackFile2 =
-								await fallbackDomToImageConvert(workingFile);
-							await uploadDirectly(fallbackFile2);
-						} catch (err4) {
-							console.warn(
-								"dom-to-image fallback also failed => final attempt XHR.",
-								err4
-							);
-							try {
-								const { public_id, url } = await fallbackVanillaJSXHRUpload(
-									workingFile,
-									fallbackUserId,
-									fallbackToken
-								);
-								await addImageElementToCanvas(public_id, url);
-							} catch (finalErr) {
-								console.error(
-									"All fallback attempts for upload failed!",
-									finalErr
-								);
-								// try requestImagePermissions => re-try
-								try {
-									await requestImagePermissions();
-									messageApi.info(
-										"Trying final fallback once more with permission granted..."
-									);
-									const { public_id, url } = await fallbackVanillaJSXHRUpload(
-										workingFile,
-										fallbackUserId,
-										fallbackToken
-									);
-									await addImageElementToCanvas(public_id, url);
-								} catch (permFail) {
-									console.error(
-										"Even after permissions, final attempt failed.",
-										permFail
-									);
-									messageApi.error(
-										"We encountered an issue uploading your image. Please try again or pick a different photo."
-									);
-								}
-							}
-						}
-					}
-				}
+			let photo = await convertHeicToJpegIfNeeded(file);
+			if (!["image/jpeg", "image/png", "image/webp"].includes(photo.type) || photo.size > 12 * 1024 * 1024) {
+				photo = await resizePodPhoto(photo);
 			}
-		} catch (finalErr) {
-			console.error("Image upload (all attempts) failed:", finalErr);
-			messageApi.error(
-				"We encountered an issue uploading your image. Please try again."
-			);
+			const { public_id, url } = await uploadPodArtwork(photo);
+			await addImageElementToCanvas(public_id, url);
+		} catch (error) {
+			messageApi.error(error.message || "This photo could not be added. Try another image.");
 		} finally {
 			setUploadingImage(false);
 		}
 	};
-
-	async function uploadDirectly(file) {
-		const base64Image = await convertToBase64(file);
-		const { public_id, url } = await cloudinaryUpload1(
-			fallbackUserId,
-			fallbackToken,
-			{
-				image: base64Image,
-			}
-		);
-		if (!public_id || !url) {
-			throw new Error("Missing public_id or url from direct upload response");
-		}
-		await addImageElementToCanvas(public_id, url);
-	}
-
-	async function handleImageResizingThenUpload(file) {
-		const resizedFile = await resizeImage(file, 1200);
-		const base64Image = await convertToBase64(resizedFile);
-		const { public_id, url } = await cloudinaryUpload1(
-			fallbackUserId,
-			fallbackToken,
-			{
-				image: base64Image,
-			}
-		);
-		if (!public_id || !url) {
-			throw new Error("Missing public_id or url after resizing");
-		}
-		await addImageElementToCanvas(public_id, url);
-	}
 
 	function getImageNaturalSize(url) {
 		return new Promise((resolve, reject) => {
@@ -4672,7 +2083,6 @@ export default function CustomizeSelectedProduct() {
 		const centerY = safeBounds.minY + (safeHeight - imgHeight) / 2;
 
 		const newId = Date.now();
-		const removedBg = removeImageBackground(url);
 
 		const newImgEl = {
 			id: newId,
@@ -4686,74 +2096,12 @@ export default function CustomizeSelectedProduct() {
 			height: imgHeight,
 			borderRadius: 0,
 			originalSrc: url,
-			removedBgSrc: removedBg,
+			removedBgSrc: "",
 			bgRemoved: false,
 			wasReset: false,
 		};
 		setElements((prev) => [...prev, newImgEl]);
 		setSelectedElementId(newId);
-	}
-
-	function removeImageBackground(oldUrl) {
-		if (!oldUrl.includes("/upload/")) {
-			return oldUrl;
-		}
-		return oldUrl.replace("/upload/", "/upload/e_background_removal/");
-	}
-
-	async function resizeImage(file, maxSize) {
-		return new Promise((resolve, reject) => {
-			const img = new Image();
-			const canvas = document.createElement("canvas");
-			const reader = new FileReader();
-
-			reader.onload = (e) => {
-				img.src = e.target.result;
-			};
-			reader.onerror = reject;
-			reader.readAsDataURL(file);
-
-			img.onload = () => {
-				let width = img.width;
-				let height = img.height;
-				if (width > height && width > maxSize) {
-					height = Math.round((height * maxSize) / width);
-					width = maxSize;
-				} else if (height > width && height > maxSize) {
-					width = Math.round((width * maxSize) / height);
-					height = maxSize;
-				}
-				canvas.width = width;
-				canvas.height = height;
-				const ctx = canvas.getContext("2d", { willReadFrequently: true });
-				ctx.drawImage(img, 0, 0, width, height);
-
-				canvas.toBlob(
-					(blob) => {
-						if (!blob) {
-							return reject(new Error("Canvas is empty."));
-						}
-						const resizedFile = new File([blob], file.name, {
-							type: "image/jpeg",
-							lastModified: Date.now(),
-						});
-						resolve(resizedFile);
-					},
-					"image/jpeg",
-					0.9
-				);
-			};
-			img.onerror = (err) => reject(err);
-		});
-	}
-
-	function convertToBase64(file) {
-		return new Promise((resolve, reject) => {
-			const reader = new FileReader();
-			reader.readAsDataURL(file);
-			reader.onload = () => resolve(reader.result);
-			reader.onerror = (error) => reject(error);
-		});
 	}
 
 	/**
@@ -4862,24 +2210,8 @@ export default function CustomizeSelectedProduct() {
 		setInlineEditId(null);
 	}
 
-	async function deleteSelectedElement(elId) {
-		const el = elements.find((x) => x.id === elId);
-		if (!el) return;
-
-		if (el.type === "image" && el.public_id) {
-			try {
-				await axios.post(
-					`${process.env.REACT_APP_API_URL}/admin/removeimage/${fallbackUserId}`,
-					{ public_id: el.public_id },
-					{ headers: { Authorization: `Bearer ${fallbackToken}` } }
-				);
-				messageApi.success("Image Successfully Deleted.");
-			} catch (error) {
-				console.error("Failed to delete image:", error);
-				messageApi.error("Failed to delete image from server.");
-			}
-		}
-		setElements((prev) => prev.filter((item) => item.id !== elId));
+	function deleteSelectedElement(elementId) {
+		setElements((current) => current.filter((layer) => layer.id !== elementId));
 		setSelectedElementId(null);
 	}
 
@@ -5487,7 +2819,7 @@ export default function CustomizeSelectedProduct() {
 							More Round
 						</Button>
 						<Button onClick={() => handleRemoveBgToggle(selectedElement.id)}>
-							{selectedElement.bgRemoved ? "Default" : "Remove BG"}
+							{selectedElement.bgRemoved ? "Restore original" : "Remove background"}
 						</Button>
 					</MobileFrameControlGrid>
 				)}
@@ -5495,60 +2827,6 @@ export default function CustomizeSelectedProduct() {
 		);
 	}
 
-	function moveElementsToHorizontalAnchor(anchorRatio = 0.5) {
-		const safeBounds = getActivePrintifySafeBoundsRef.current();
-		if (!safeBounds) return;
-		setElements((prev) => {
-			const combinedBounds = getCombinedElementBounds(prev);
-			if (!(combinedBounds?.width > 0) || !(combinedBounds?.height > 0)) {
-				return prev;
-			}
-			const safeAnchorRatio = clampNumber(Number(anchorRatio) || 0.5, 0, 1);
-			const safeWidth = Math.max(24, (Number(safeBounds.maxX) || 0) - (Number(safeBounds.minX) || 0));
-			const targetX = clampNumber(
-				(Number(safeBounds.minX) || 0) + safeWidth * safeAnchorRatio - combinedBounds.width / 2,
-				Number(safeBounds.minX) || 0,
-				(Math.max(Number(safeBounds.minX) || 0, Number(safeBounds.maxX) || 0) - combinedBounds.width)
-			);
-			const deltaX = targetX - combinedBounds.x;
-			if (Math.abs(deltaX) < 0.5) {
-				return prev;
-			}
-			const next = prev.map((item) => {
-				const clamped = clampElementRectWithinBounds(
-					{
-						x: item.x + deltaX,
-						y: item.y,
-						width: item.width,
-						height: item.height,
-					},
-					safeBounds
-				);
-				return {
-					...item,
-					x: clamped.x,
-					y: clamped.y,
-					width: clamped.width,
-					height: clamped.height,
-				};
-			});
-			elementsRef.current = next;
-			if (next.every((item) => item.isAutoGenerated)) {
-				rememberAutoGeneratedSnapshot(activePrintAreaPosition, next);
-			}
-			return next;
-		});
-	}
-
-	function handleMugQuickPlacement(anchor = "front") {
-		const anchors = {
-			left: 0.2,
-			front: 0.5,
-			right: 0.8,
-		};
-		setMugQuickPlacementPreset(anchor);
-		moveElementsToHorizontalAnchor(anchors[anchor] || 0.5);
-	}
 
 	useEffect(() => {
 		if (!frameContextMenu.visible) return undefined;
@@ -5903,6 +3181,16 @@ export default function CustomizeSelectedProduct() {
 						scoreMockupImageForSurface(left, activePrintAreaPosition, product)
 				)
 				.slice(0, 6);
+		if (activeProductKind === "mug") {
+			const variantPhotos = sourceImages.filter((image) =>
+				image.variant_ids?.some((id) => String(id) === String(activeVariantId))
+			);
+			const photos = variantPhotos.length ? variantPhotos : sourceImages;
+			const selectedPhoto = photos.find((image) => getMockupCameraLabel(image) === mugQuickPlacementPreset);
+			return selectedPhoto
+				? [selectedPhoto, ...sortBySurface(photos.filter((image) => image.src !== selectedPhoto.src))].slice(0, 6)
+				: sortBySurface(photos);
+		}
 		if (!selectedColor || !colorOpt) {
 			return sortBySurface(sourceImages);
 		}
@@ -5921,11 +3209,12 @@ export default function CustomizeSelectedProduct() {
 			img.variant_ids.some((id) => matchingIds.includes(id))
 		);
 		return filtered.length ? sortBySurface(filtered) : sortBySurface(sourceImages);
-	}, [activePrintAreaPosition, product, selectedColor]);
+	}, [activePrintAreaPosition, activeProductKind, activeVariantId, mugQuickPlacementPreset, product, selectedColor]);
 
 	const sliderSettings = {
 		ref: sliderRef,
 		dots: true,
+		adaptiveHeight: true,
 		infinite: false,
 		speed: 500,
 		slidesToShow: 1,
@@ -6003,68 +3292,41 @@ export default function CustomizeSelectedProduct() {
 	}, [selectedElementId]);
 
 	const [isCheckoutModalVisible, setIsCheckoutModalVisible] = useState(false);
-	const [isPreviewModalVisible, setIsPreviewModalVisible] = useState(false);
-	const [isPreviewLoading, setIsPreviewLoading] = useState(false);
-	const [isPreviewButtonDisabled, setIsPreviewButtonDisabled] = useState(false);
-	const [previewImages, setPreviewImages] = useState([]);
-	const [previewProgress, setPreviewProgress] = useState(0);
-	const [previewStatusText, setPreviewStatusText] = useState(
-		"Preparing your preview..."
-	);
-	const [activePreviewSession, setActivePreviewSession] = useState(null);
-	const [isPreviewLinkedToCart, setIsPreviewLinkedToCart] = useState(false);
+	const [previewModal, setPreviewModal] = useState(null);
+	const [previewCapturePending, setPreviewCapturePending] = useState(false);
+	const [printifyPreviewPending, setPrintifyPreviewPending] = useState(false);
+	const visiblePreviewRef = useRef(null);
+	const previewCaptureRef = useRef(null);
+	const printifyRequestRef = useRef(null);
+	const previewDraftRef = useRef(null);
+	const previewMountedRef = useRef(false);
+	const isPrintifyPreview = previewModal?.request.mode === "printify";
+	const isPreviewLoading = previewModal?.status === "loading";
+	const previewImages = previewModal?.images || [];
+	const isLocalPreviewFallback = isPrintifyPreview && previewModal.status === "unavailable" && previewImages.length > 0;
 
-	const cleanupActivePreviewSession = async (sessionOverride = null) => {
-		const session = sessionOverride || activePreviewSession;
-		if (!session?.previewProductId) return;
-		try {
-			await cleanupPreviewCustomDesign(
-				session.previewProductId,
-				session.shopId || null
-			);
-		} catch (error) {
-			console.warn("Failed to cleanup preview product session:", error);
-		}
-	};
+	function releasePreviewDraft() {
+		const draft = previewDraftRef.current;
+		previewDraftRef.current = null;
+		cleanupPrintifyPreviewDraft(draft);
+	}
 
-	const handleClosePreviewModal = async ({ keepForCart = false } = {}) => {
-		if (isPreviewLoading) {
-			messageApi.info(
-				"Your preview is still being generated. You can close it once it is ready."
-			);
-			return false;
-		}
-
-		setIsPreviewModalVisible(false);
-		setPreviewImages([]);
-		setPreviewProgress(0);
-		setPreviewStatusText("Preparing your preview...");
-
-		const shouldCleanup =
-			!keepForCart && !isPreviewLinkedToCart && !!activePreviewSession?.previewProductId;
-		const sessionToCleanup = activePreviewSession;
-
-		setActivePreviewSession(null);
-		setIsPreviewLinkedToCart(false);
-
-		if (shouldCleanup) {
-			await cleanupActivePreviewSession(sessionToCleanup);
-		}
-
-		return true;
-	};
+	function handleClosePreviewModal() {
+		visiblePreviewRef.current = null;
+		setPreviewModal(null);
+		releasePreviewDraft();
+	}
 
 	const handlePreviewModalAddToCart = async () => {
+		const request = visiblePreviewRef.current;
 		const added = await handleAddToCart();
-		if (added) {
-			await handleClosePreviewModal({ keepForCart: true });
-		}
+		if (added && visiblePreviewRef.current === request) handleClosePreviewModal();
 	};
 
 	function trackPreviewDesignClick(variantContext = {}) {
 		const rawTrackingPayload = {
 			content_name: product?.title || product?.productName || "Custom gift",
-			content_ids: [product?._id].filter(Boolean),
+			content_ids: commerceItem ? [commerceItem.item_id] : [],
 			content_type: "product",
 			currency: "USD",
 			value: Number.parseFloat(`${displayedPrice || ""}`.replace(/[^0-9.]/g, "")) || undefined,
@@ -6116,108 +3378,19 @@ export default function CustomizeSelectedProduct() {
 	}
 
 	useEffect(() => {
+		previewMountedRef.current = true;
+		setPreviewModal(null);
+		setPreviewCapturePending(false);
 		return () => {
-			if (activePreviewSession?.previewProductId && !isPreviewLinkedToCart) {
-				cleanupPreviewCustomDesign(
-					activePreviewSession.previewProductId,
-					activePreviewSession.shopId || null
-				).catch((error) => {
-					console.warn("Unmount cleanup for preview product failed:", error);
-				});
-			}
+			previewMountedRef.current = false;
+			visiblePreviewRef.current = null;
+			previewCaptureRef.current = null;
+			releasePreviewDraft();
 		};
-	}, [activePreviewSession, isPreviewLinkedToCart]);
+	}, [productId]);
 
-	async function generateCartMockupPreview(
-		bareUrl,
-		variantContext = buildSelectedVariantContext(product),
-		captureAsset = null
-	) {
-		const fallbackResult = {
-			mockupPreviewUrl: variantContext?.variantImage || "",
-			previewImages: [],
-			previewProductId: null,
-			previewShopId: product?.printifyProductDetails?.shop_id || null,
-		};
-
-		if (!bareUrl || !variantContext?.matchingVariant?.id) {
-			return fallbackResult;
-		}
-
-		try {
-			if (activePreviewSession?.previewProductId && !isPreviewLinkedToCart) {
-				await cleanupActivePreviewSession(activePreviewSession);
-				setActivePreviewSession(null);
-				setPreviewImages([]);
-			}
-
-			const response = await axios.post(
-				`${process.env.REACT_APP_API_URL}/preview-custom-design`,
-				{
-					blueprint_id: product.printifyProductDetails?.blueprint_id,
-					print_provider_id:
-						product.printifyProductDetails?.print_provider_id,
-					variant_id: variantContext.matchingVariant.id,
-					design_image_url: bareUrl,
-					bare_design_image_url: bareUrl,
-					design_covers_print_area:
-						captureAsset?.designCoversPrintArea !== false,
-					design_is_full_print_area_capture:
-						captureAsset?.isFullPrintAreaCapture !== false,
-					force_source_placement: Boolean(captureAsset?.forceSourcePlacement),
-					preferred_position: activePrintAreaPosition,
-					title: product.title || product.productName,
-					print_areas:
-						captureAsset?.designCoversPrintArea === false
-							? buildPodPlacementPrintAreas({
-									variantId: variantContext.matchingVariant.id,
-									position: activePrintAreaPosition,
-									placementParams: captureAsset?.placementParams,
-								})
-							: product.printifyProductDetails?.print_areas || [],
-				}
-			);
-
-			const images = Array.isArray(response?.data?.preview_images)
-				? response.data.preview_images.filter(Boolean).slice(0, 3)
-				: [];
-			const previewProductId =
-				response?.data?.preview_product_id || response?.data?.product_id || null;
-			const previewShopId =
-				response?.data?.shop_id ||
-				product.printifyProductDetails?.shop_id ||
-				null;
-
-			setPreviewImages(images);
-			if (previewProductId) {
-				setActivePreviewSession({
-					previewProductId,
-					shopId: previewShopId,
-				});
-			} else {
-				setActivePreviewSession(null);
-			}
-			setIsPreviewLinkedToCart(false);
-
-			return {
-				mockupPreviewUrl: images[0] || fallbackResult.mockupPreviewUrl,
-				previewImages: images,
-				previewProductId,
-				previewShopId,
-			};
-		} catch (error) {
-			console.error("Cart mockup preview generation failed:", error);
-			return fallbackResult;
-		}
-	}
-
-	/**
-	 * 6) ADD TO CART => SCREENSHOT
-	 */
-	/**
-	 * 6) ADD TO CART => SCREENSHOT
-	 */
 	async function handleAddToCart() {
+		if (previewCaptureRef.current) return false;
 		/* â”€â”€ StepÂ 0: remove default placeholder text, if still present â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 		setElements((prev) => {
 			const next = prev.filter(
@@ -6264,44 +3437,12 @@ export default function CustomizeSelectedProduct() {
 			if (!bareCaptureNode) {
 				throw new Error("Design capture area is not ready yet.");
 			}
-			await prepareCaptureNode(bareCaptureNode);
-			const bareCaptureRect = bareCaptureNode.getBoundingClientRect();
-			const contentBoundsNormalized = getNormalizedContentBounds(
-				captureElements,
-				bareCaptureRect.width,
-				bareCaptureRect.height
-			);
-				bareCaptureAsset = buildPodBareCaptureAsset(
-					await html2canvas(bareCaptureNode, screenshotOptions),
-					{
-						targetAspectRatio: activeCaptureAspectRatio,
-						projection: activeCaptureProjection,
-						contentBoundsNormalized,
-						placementMode: shouldUseDirectWrapCapturePlacement(
-							product || {},
-							activePrintAreaPosition
-						)
-							? "direct-wrap"
-							: "projected",
-					}
-				);
-			const bareCanvas = bareCaptureAsset?.uploadCanvas;
-			const bareDataURL = await compressCanvas(bareCanvas, {
-				mimeType: "image/png",
-				quality: 1,
-			});
-			const bareUpload = await cloudinaryUpload1(
-				fallbackUserId,
-				fallbackToken,
-				{
-					image: bareDataURL,
-				}
-			);
-			bareUrl = bareUpload.url;
+			bareCaptureAsset = await capturePrintArtwork(bareCaptureNode, captureElements, screenshotOptions);
+			bareUrl = (await uploadPrintCanvas(bareCaptureAsset.uploadCanvas)).url;
 
 			/* final overlay (base image + user elements) */
 			await prepareCaptureNode(designOverlayRef.current);
-			const finalCanvas = await html2canvas(
+			const finalCanvas = await renderCanvas(
 				designOverlayRef.current,
 				screenshotOptions
 			);
@@ -6309,13 +3450,7 @@ export default function CustomizeSelectedProduct() {
 				mimeType: "image/jpeg",
 				quality: 0.9,
 			});
-			const finalUpload = await cloudinaryUpload1(
-				fallbackUserId,
-				fallbackToken,
-				{
-					image: finalDataURL,
-				}
-			);
+			const finalUpload = await uploadPodArtwork(finalDataURL);
 			finalUrl = finalUpload.url;
 		} catch (errHtml) {
 			console.warn("html2canvas failed, falling back â€¦", errHtml);
@@ -6327,46 +3462,46 @@ export default function CustomizeSelectedProduct() {
 					filter: (node) => !node.classList?.contains("noScreenshot"),
 				};
 
-				const bareCaptureNode = getBareDesignCaptureNode();
-				if (!bareCaptureNode) {
-					throw new Error("Design capture area is not ready yet.");
-				}
 				const domtoimage = await getDomToImage();
-				await prepareCaptureNode(bareCaptureNode);
-				const bareCaptureRect = bareCaptureNode.getBoundingClientRect();
-				const contentBoundsNormalized = getNormalizedContentBounds(
-					captureElements,
-					bareCaptureRect.width,
-					bareCaptureRect.height
-				);
-				const bareBlob = await domtoimage.toBlob(
-					bareCaptureNode,
-					domOptions
-				);
-				bareCaptureAsset = buildPodBareCaptureAsset(
-					await blobToCanvas(bareBlob),
-					{
-						targetAspectRatio: activeCaptureAspectRatio,
-						projection: activeCaptureProjection,
-						contentBoundsNormalized,
-						placementMode: shouldUseDirectWrapCapturePlacement(
-							product || {},
-							activePrintAreaPosition
-						)
-							? "direct-wrap"
-							: "projected",
+				if (!bareUrl) {
+					const bareCaptureNode = getBareDesignCaptureNode();
+					if (!bareCaptureNode) {
+						throw new Error("Design capture area is not ready yet.");
 					}
-				);
-				const bareCanvas = bareCaptureAsset?.uploadCanvas;
-				const bareDataURL = await compressCanvas(bareCanvas, {
-					mimeType: "image/png",
-					quality: 1,
-				});
-				bareUrl = (
-					await cloudinaryUpload1(fallbackUserId, fallbackToken, {
-						image: bareDataURL,
-					})
-				).url;
+					await prepareCaptureNode(bareCaptureNode);
+					const bareCaptureRect = bareCaptureNode.getBoundingClientRect();
+					const contentBoundsNormalized = getNormalizedContentBounds(
+						captureElements,
+						bareCaptureRect.width,
+						bareCaptureRect.height
+					);
+					const bareBlob = await domtoimage.toBlob(
+						bareCaptureNode,
+						domOptions
+					);
+					bareCaptureAsset = withCandleLabel(buildPodBareCaptureAsset(
+						await blobToCanvas(bareBlob),
+						{
+							targetAspectRatio: activeCaptureAspectRatio,
+							projection: activeCaptureProjection,
+							contentBoundsNormalized,
+							placementMode: shouldUseDirectWrapCapturePlacement(
+								product || {},
+								activePrintAreaPosition
+							)
+								? "direct-wrap"
+								: "projected",
+						}
+					));
+					const bareCanvas = bareCaptureAsset?.uploadCanvas;
+					const bareDataURL = await compressCanvas(bareCanvas, {
+						mimeType: "image/png",
+						quality: 1,
+					});
+					bareUrl = (
+						await uploadPodArtwork(bareDataURL)
+					).url;
+				}
 
 				await prepareCaptureNode(designOverlayRef.current);
 				const finalBlob = await domtoimage.toBlob(
@@ -6379,9 +3514,7 @@ export default function CustomizeSelectedProduct() {
 					quality: 0.9,
 				});
 				finalUrl = (
-					await cloudinaryUpload1(fallbackUserId, fallbackToken, {
-						image: finalDataURL,
-					})
+					await uploadPodArtwork(finalDataURL)
 				).url;
 			} catch (errDom) {
 				console.error("All screenshot attempts failed.", errDom);
@@ -6417,21 +3550,16 @@ export default function CustomizeSelectedProduct() {
 			sizeLabel,
 			scentLabel,
 		} = variantContext;
-		const previewResult = await generateCartMockupPreview(
-			bareUrl,
-			variantContext,
-			bareCaptureAsset
-		);
-
 		const customDesign = {
 			bareScreenshotUrl: bareUrl,
 			finalScreenshotUrl: finalUrl,
-			mockupPreviewUrl: previewResult.mockupPreviewUrl || "",
-			mockupPreviewImages: previewResult.previewImages || [],
+			mockupPreviewUrl: finalUrl,
+			mockupPreviewImages: [finalUrl],
 			originalPrintifyImageURL: variantImage,
 			occasion: selectedOccasion,
 			giftName: selectedGiftName,
-			giftMessage: buildGiftMessage(selectedOccasion, selectedGiftName),
+			designStyle,
+			giftMessage: designStyle === "scratch" ? "" : buildGiftMessage(selectedOccasion, selectedGiftName),
 			size: sizeLabel,
 			color: colorLabel,
 			scent: scentLabel,
@@ -6449,8 +3577,6 @@ export default function CustomizeSelectedProduct() {
 			variantId: matchingVariant?.id || order.variant_id || null,
 			variantSku: matchingVariant?.sku || "",
 			variantTitle: matchingVariant?.title || "",
-			previewProductId: previewResult.previewProductId || null,
-			previewShopId: previewResult.previewShopId || null,
 			customizations: JSON.parse(
 				JSON.stringify(order.customizations || { texts: [], images: [] })
 			),
@@ -6504,11 +3630,7 @@ export default function CustomizeSelectedProduct() {
 			variantId: matchingVariant?.id || order.variant_id || null,
 			variantSku: matchingVariant?.sku || "",
 			quantity: 999,
-			productImages: previewResult.mockupPreviewUrl
-				? [{ url: previewResult.mockupPreviewUrl }]
-				: variantImage
-					? [{ url: variantImage }]
-					: [],
+			productImages: [{ url: finalUrl }],
 			price: finalPrice,
 			priceAfterDiscount: finalPriceAfterDiscount,
 		};
@@ -6523,42 +3645,8 @@ export default function CustomizeSelectedProduct() {
 			customDesign
 		);
 
-		try {
-			if (ReactGA?.event) {
-				ReactGA.event({
-					category: "Add To The Cart Custom Products",
-					action: "User Added Product From The Custom Products",
-					label: `User added ${product.productName} to the cart`,
-				});
-				const eventId = `AddToCart-print-on-demand-${product._id}-${Date.now()}`;
-				ReactPixel.track("AddToCart", {
-					content_name: product.title || product.productName,
-					content_ids: [product._id],
-					content_type: "product",
-					currency: "USD",
-					value: finalPriceAfterDiscount,
-					contents: [{ id: product._id, quantity: 1 }],
-					eventID: eventId,
-				});
-				void postFacebookConversion({
-					eventName: "AddToCart",
-					eventId,
-					email: user?.email || null,
-					phone: user?.phone || null,
-					currency: "USD",
-					value: finalPriceAfterDiscount,
-					contentIds: [product._id],
-					userAgent:
-						typeof window !== "undefined" ? window.navigator.userAgent : "",
-				});
-			}
-		} catch {}
-
 		openSidebar2();
 		messageApi.success("Added to cart with custom design!");
-		if (previewResult.previewProductId) {
-			setIsPreviewLinkedToCart(true);
-		}
 
 		/* â”€â”€ finally: restore selection & button state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */
 		setSelectedElementId(previouslySelected);
@@ -6566,307 +3654,202 @@ export default function CustomizeSelectedProduct() {
 		return true;
 	}
 
-	async function handlePreviewDesign() {
-		if (isPreviewButtonDisabled || isPreviewLoading) return;
-		const variantContext = buildSelectedVariantContext(product);
-		const resolvedVariantId =
-			variantContext?.matchingVariant?.id || order.variant_id || null;
-		trackPreviewDesignClick(variantContext);
-		if (!resolvedVariantId) {
-			messageApi.warning("Please select required options before previewing.");
-			return;
-		}
+	function updatePreview(request, updates) {
+		setPreviewModal((modal) => modal?.request === request ? { ...modal, ...updates } : modal);
+	}
 
-		let progressTicker = null;
-		const stopProgressTicker = () => {
-			if (progressTicker) {
-				clearInterval(progressTicker);
-				progressTicker = null;
-			}
-		};
-		const bumpProgress = (value) => {
-			setPreviewProgress((prev) => Math.max(prev, Math.min(100, value)));
-		};
+	function finishPreviewCapture(request, previousSelection) {
+		if (previewCaptureRef.current !== request) return;
+		previewCaptureRef.current = null;
+		setPreviewCapturePending(false);
+		setSelectedElementId(previousSelection);
+	}
 
-		const previouslySelected = selectedElementId;
-		let localPreviewFallbackImages = [];
-
+	async function renderLocalPreview(screenshotOptions) {
+		const node = designOverlayRef.current;
+		if (!node) throw new Error("The product preview is still loading.");
+		await prepareCaptureNode(node);
+		let canvas;
 		try {
-			if (activePreviewSession?.previewProductId && !isPreviewLinkedToCart) {
-				await cleanupActivePreviewSession(activePreviewSession);
+			canvas = await renderCanvas(node, { ...screenshotOptions, backgroundColor: "#ffffff" });
+		} catch {
+			const domToImage = await getDomToImage();
+			const blob = await domToImage.toBlob(node, {
+				bgcolor: "#ffffff",
+				filter: (element) => !element.classList?.contains("noScreenshot"),
+			});
+			canvas = await blobToCanvas(blob);
+		}
+		try {
+			return await compressCanvas(canvas, { mimeType: "image/jpeg", quality: 0.9 });
+		} finally {
+			canvas.width = 1;
+			canvas.height = 1;
+		}
+	}
+
+	async function capturePrintifyPreviewArtwork(captureElements, screenshotOptions) {
+		const node = getBareDesignCaptureNode();
+		if (!node) throw new Error("The print area is still loading.");
+		try {
+			return await capturePrintArtwork(node, captureElements, screenshotOptions);
+		} catch {
+			const domToImage = await getDomToImage();
+			await prepareCaptureNode(node);
+			const { width, height } = node.getBoundingClientRect();
+			const blob = await domToImage.toBlob(node, {
+				quality: 1,
+				bgcolor: null,
+				style: { transform: "scale(2)", transformOrigin: "top left" },
+				filter: (element) => !element.classList?.contains("noScreenshot"),
+			});
+			const canvas = await blobToCanvas(blob);
+			const asset = withCandleLabel(buildPodBareCaptureAsset(canvas, {
+				targetAspectRatio: activeCaptureAspectRatio,
+				projection: activeCaptureProjection,
+				contentBoundsNormalized: getNormalizedContentBounds(captureElements, width, height),
+				placementMode: shouldUseDirectWrapCapturePlacement(product, activePrintAreaPosition) ? "direct-wrap" : "projected",
+			}));
+			if (asset.uploadCanvas !== canvas) {
+				canvas.width = 1;
+				canvas.height = 1;
 			}
-			setActivePreviewSession(null);
-			setIsPreviewLinkedToCart(false);
+			return asset;
+		}
+	}
 
-			setIsPreviewButtonDisabled(true);
-			setIsPreviewLoading(true);
-			setPreviewImages([]);
-			setPreviewStatusText("Preparing your design...");
-			setPreviewProgress(8);
-			setIsPreviewModalVisible(true);
+	async function requestPrintifyPreview(request, resolvedVariantId, artwork) {
+		updatePreview(request, { message: "Preparing your artwork…" });
+		const { url: bareUrl } = await uploadPrintCanvas(artwork.uploadCanvas);
+		if (visiblePreviewRef.current !== request) return;
 
-			progressTicker = setInterval(() => {
-				setPreviewProgress((prev) => (prev < 92 ? prev + 1 : prev));
-			}, 180);
-
-			const captureElements = await normalizeDesignElementsForCapture();
-			setSelectedElementId(null);
-			await new Promise((res) => setTimeout(res, 50));
-
-			let bareUrl;
-			let bareCaptureAsset = null;
-			try {
-				const screenshotOptions = {
-					scale: isMobile ? 2 : 3,
-					useCORS: true,
-					allowTaint: false,
-					ignoreElements: (el) => el.classList?.contains("noScreenshot"),
-					backgroundColor: null,
-				};
-				const previewNode = getBareDesignCaptureNode();
-				if (!previewNode) {
-					throw new Error("Preview capture area is not ready yet.");
-				}
-
-				setPreviewStatusText("Capturing design area...");
-				bumpProgress(20);
-
-				await prepareCaptureNode(previewNode);
-				const previewNodeRect = previewNode.getBoundingClientRect();
-				const contentBoundsNormalized = getNormalizedContentBounds(
-					captureElements,
-					previewNodeRect.width,
-					previewNodeRect.height
-				);
-				bareCaptureAsset = buildPodBareCaptureAsset(
-					await html2canvas(previewNode, screenshotOptions),
-					{
-						targetAspectRatio: activeCaptureAspectRatio,
-						projection: activeCaptureProjection,
-						contentBoundsNormalized,
-						placementMode: shouldUseDirectWrapCapturePlacement(
-							product || {},
-							activePrintAreaPosition
-						)
-							? "direct-wrap"
-							: "projected",
-					}
-				);
-				const bareCanvas = bareCaptureAsset?.uploadCanvas;
-				const bareDataURL = await compressCanvas(bareCanvas, {
-					mimeType: "image/png",
-					quality: 1,
-				});
-
-				setPreviewStatusText("Uploading design for preview...");
-				bumpProgress(42);
-				bareUrl = (
-					await cloudinaryUpload1(fallbackUserId, fallbackToken, {
-						image: bareDataURL,
-					})
-				).url;
-
-				try {
-					const finalPreviewNode = designOverlayRef.current;
-					if (finalPreviewNode) {
-						setPreviewStatusText("Rendering preview image...");
-						bumpProgress(52);
-						await prepareCaptureNode(finalPreviewNode);
-						const finalPreviewCanvas = await html2canvas(
-							finalPreviewNode,
-							screenshotOptions
-						);
-						const finalPreviewDataUrl = await compressCanvas(
-							finalPreviewCanvas,
-							{
-								mimeType: "image/jpeg",
-								quality: 0.88,
-							}
-						);
-						if (finalPreviewDataUrl) {
-							localPreviewFallbackImages = [finalPreviewDataUrl];
-						}
-					}
-				} catch (localPreviewError) {
-					console.warn(
-						"Local preview fallback capture failed.",
-						localPreviewError
-					);
-				}
-			} catch (htmlCaptureError) {
-				console.warn("html2canvas preview fallback ...", htmlCaptureError);
-				const domOptions = {
-					quality: 1,
-					bgcolor: null,
-					style: { transform: "scale(2)", transformOrigin: "top left" },
-					filter: (node) => !node.classList?.contains("noScreenshot"),
-				};
-				const previewNode = getBareDesignCaptureNode();
-				if (!previewNode) {
-					throw new Error("Preview capture area is not ready yet.");
-				}
-				const domtoimage = await getDomToImage();
-				await prepareCaptureNode(previewNode);
-				const previewNodeRect = previewNode.getBoundingClientRect();
-				const contentBoundsNormalized = getNormalizedContentBounds(
-					captureElements,
-					previewNodeRect.width,
-					previewNodeRect.height
-				);
-				const bareBlob = await domtoimage.toBlob(previewNode, domOptions);
-				bareCaptureAsset = buildPodBareCaptureAsset(
-					await blobToCanvas(bareBlob),
-					{
-						targetAspectRatio: activeCaptureAspectRatio,
-						projection: activeCaptureProjection,
-						contentBoundsNormalized,
-						placementMode: shouldUseDirectWrapCapturePlacement(
-							product || {},
-							activePrintAreaPosition
-						)
-							? "direct-wrap"
-							: "projected",
-					}
-				);
-				const bareCanvas = bareCaptureAsset?.uploadCanvas;
-				const bareDataURL = await compressCanvas(bareCanvas, {
-					mimeType: "image/png",
-					quality: 1,
-				});
-
-				setPreviewStatusText("Uploading design for preview...");
-				bumpProgress(42);
-				bareUrl = (
-					await cloudinaryUpload1(fallbackUserId, fallbackToken, {
-						image: bareDataURL,
-					})
-				).url;
-
-				try {
-					const finalPreviewNode = designOverlayRef.current;
-					if (finalPreviewNode) {
-						setPreviewStatusText("Rendering preview image...");
-						bumpProgress(52);
-						await prepareCaptureNode(finalPreviewNode);
-						const finalPreviewBlob = await domtoimage.toBlob(
-							finalPreviewNode,
-							domOptions
-						);
-						const finalPreviewCanvas = await blobToCanvas(finalPreviewBlob);
-						const finalPreviewDataUrl = await compressCanvas(
-							finalPreviewCanvas,
-							{
-								mimeType: "image/jpeg",
-								quality: 0.88,
-							}
-						);
-						if (finalPreviewDataUrl) {
-							localPreviewFallbackImages = [finalPreviewDataUrl];
-						}
-					}
-				} catch (localPreviewError) {
-					console.warn(
-						"Local preview fallback capture failed.",
-						localPreviewError
-					);
-				}
-			}
-
-			if (!bareUrl) {
-				throw new Error("Could not prepare the design image for preview.");
-			}
-
-			const variantContext = buildSelectedVariantContext(product);
-			const previewPayload = {
+		updatePreview(request, { message: "Generating Printify mockups…" });
+		// Keep observing the response after a modal close so a late draft ID can be cleaned up.
+		const { data } = await axios.post(
+			`${process.env.REACT_APP_API_URL}/preview-custom-design`,
+			{
 				blueprint_id: product.printifyProductDetails?.blueprint_id,
 				print_provider_id: product.printifyProductDetails?.print_provider_id,
 				variant_id: resolvedVariantId,
 				design_image_url: bareUrl,
 				bare_design_image_url: bareUrl,
-				design_covers_print_area:
-					bareCaptureAsset?.designCoversPrintArea !== false,
-				design_is_full_print_area_capture:
-					bareCaptureAsset?.isFullPrintAreaCapture !== false,
-				force_source_placement: Boolean(bareCaptureAsset?.forceSourcePlacement),
+				design_covers_print_area: artwork.designCoversPrintArea !== false,
+				design_is_full_print_area_capture: artwork.isFullPrintAreaCapture !== false,
+				force_source_placement: Boolean(artwork.forceSourcePlacement),
 				preferred_position: activePrintAreaPosition,
 				title: product.title || product.productName,
-				print_areas:
-					bareCaptureAsset?.designCoversPrintArea === false
-						? buildPodPlacementPrintAreas({
-								variantId: resolvedVariantId,
-								position: activePrintAreaPosition,
-								placementParams: bareCaptureAsset?.placementParams,
-							})
-						: product.printifyProductDetails?.print_areas || [],
-			};
+				print_areas: artwork.designCoversPrintArea === false
+					? buildPodPlacementPrintAreas({
+						variantId: resolvedVariantId,
+						position: activePrintAreaPosition,
+						placementParams: artwork.placementParams,
+					})
+					: product.printifyProductDetails?.print_areas || [],
+			},
+			{ timeout: 45000 }
+		);
+		const draft = getPrintifyPreviewDraft(data);
+		if (visiblePreviewRef.current !== request) {
+			cleanupPrintifyPreviewDraft(draft);
+			return;
+		}
+		const images = data?.success !== false && Array.isArray(data?.preview_images)
+			? [...new Set(data.preview_images.filter(isPrintifyPreviewImage))].slice(0, 3)
+			: [];
+		if (!images.length) {
+			cleanupPrintifyPreviewDraft(draft);
+			throw new Error("Printify returned no mockup images.");
+		}
+		previewDraftRef.current = draft;
+		updatePreview(request, { status: "ready", images });
+	}
 
-			setPreviewStatusText("Generating live mockups...");
-			bumpProgress(62);
-			const response = await axios.post(
-				`${process.env.REACT_APP_API_URL}/preview-custom-design`,
-				previewPayload
-			);
-			const images = Array.isArray(response?.data?.preview_images)
-				? response.data.preview_images
-				: [];
-			const previewProductId =
-				response?.data?.preview_product_id || response?.data?.product_id || null;
-			const previewShopId = response?.data?.shop_id || null;
-
-			if (!images.length) {
-				if (previewProductId) {
-					cleanupPreviewCustomDesign(previewProductId, previewShopId).catch(
-						(cleanupError) => {
-							console.warn(
-								"Failed to cleanup empty Printify preview product:",
-								cleanupError
-							);
-						}
-					);
-				}
-				const fallbackImages = localPreviewFallbackImages.length
-					? localPreviewFallbackImages
-					: [variantContext?.variantImage].filter(Boolean);
-				if (fallbackImages.length) {
-					setPreviewStatusText("Preview ready");
-					bumpProgress(94);
-					setPreviewImages(fallbackImages.slice(0, 3));
-					setActivePreviewSession(null);
-					setIsPreviewLinkedToCart(false);
-					setPreviewProgress(100);
-					return;
-				}
-				throw new Error("No preview images returned.");
-			}
-
-			setPreviewStatusText("Finalizing previews...");
-			bumpProgress(94);
-			setPreviewImages(images.slice(0, 3));
-			if (previewProductId) {
-				setActivePreviewSession({
-					previewProductId,
-					shopId: previewShopId,
-				});
-			} else {
-				setActivePreviewSession(null);
-			}
-			setIsPreviewLinkedToCart(false);
-			setPreviewProgress(100);
-			setPreviewStatusText("Preview ready");
-		} catch (previewError) {
-			console.error("Preview generation failed:", previewError);
-			setPreviewStatusText("Preview failed. Please try again.");
-			setPreviewProgress(0);
-			messageApi.error(
-				previewError?.response?.data?.error ||
-					previewError?.message ||
-					"Preview request failed. Please try again."
-			);
+	async function showPrintifyPreviewFallback(request, previousSelection, screenshotOptions) {
+		previewCaptureRef.current = request;
+		setPreviewCapturePending(true);
+		setSelectedElementId(null);
+		updatePreview(request, { message: "Preparing your local preview…" });
+		try {
+			const image = await renderLocalPreview(screenshotOptions);
+			updatePreview(request, { status: "unavailable", images: image ? [image] : [] });
+		} catch {
+			updatePreview(request, { status: "unavailable" });
 		} finally {
-			stopProgressTicker();
-			setSelectedElementId(previouslySelected);
-			setIsPreviewButtonDisabled(false);
-			setIsPreviewLoading(false);
+			finishPreviewCapture(request, previousSelection);
+		}
+	}
+
+	async function handlePreviewDesign(mode = "local") {
+		const fromPrintify = mode === "printify";
+		if (visiblePreviewRef.current || previewCaptureRef.current || isAddToCartDisabled || uploadingImage ||
+			(fromPrintify && printifyRequestRef.current)) return;
+
+		const variantContext = buildSelectedVariantContext(product);
+		const resolvedVariantId = variantContext?.matchingVariant?.id || order.variant_id || null;
+		if (!resolvedVariantId) {
+			messageApi.warning("Please select required options before previewing.");
+			return;
+		}
+		trackPreviewDesignClick(variantContext);
+
+		const request = { mode };
+		visiblePreviewRef.current = request;
+		previewCaptureRef.current = request;
+		setPreviewCapturePending(true);
+		if (fromPrintify) {
+			printifyRequestRef.current = request;
+			setPrintifyPreviewPending(true);
+		}
+		setPreviewModal({ request, status: "loading", images: [], message: "Preparing your design…" });
+
+		const previouslySelected = selectedElementId;
+		const screenshotOptions = {
+			scale: isMobile ? 2 : 3,
+			useCORS: true,
+			allowTaint: false,
+			ignoreElements: (element) => element.classList?.contains("noScreenshot"),
+			backgroundColor: null,
+		};
+		try {
+			let captured;
+			try {
+				const captureElements = await normalizeDesignElementsForCapture();
+				if (visiblePreviewRef.current !== request) return;
+				setSelectedElementId(null);
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				if (visiblePreviewRef.current !== request) return;
+				captured = fromPrintify
+					? await capturePrintifyPreviewArtwork(captureElements, screenshotOptions)
+					: await renderLocalPreview(screenshotOptions);
+			} finally {
+				finishPreviewCapture(request, previouslySelected);
+			}
+			if (visiblePreviewRef.current !== request) {
+				if (captured?.uploadCanvas) {
+					captured.uploadCanvas.width = 1;
+					captured.uploadCanvas.height = 1;
+				}
+				return;
+			}
+			if (fromPrintify) {
+				await requestPrintifyPreview(request, resolvedVariantId, captured);
+			} else {
+				updatePreview(request, captured ? { status: "ready", images: [captured] } : { status: "unavailable" });
+			}
+		} catch (error) {
+			if (visiblePreviewRef.current === request) {
+				console.warn("Could not prepare the gift preview.", error?.message);
+				if (fromPrintify) {
+					await showPrintifyPreviewFallback(request, previouslySelected, screenshotOptions);
+				} else {
+					updatePreview(request, { status: "unavailable" });
+				}
+			}
+		} finally {
+			if (printifyRequestRef.current === request) {
+				printifyRequestRef.current = null;
+				if (previewMountedRef.current) setPrintifyPreviewPending(false);
+			}
 		}
 	}
 
@@ -6973,6 +3956,62 @@ export default function CustomizeSelectedProduct() {
 		}
 	}
 
+	async function capturePrintArtwork(node, layers, screenshotOptions) {
+		await prepareCaptureNode(node);
+		const { width, height } = node.getBoundingClientRect();
+		if (!(width > 0 && height > 0)) throw new Error("The print area is still loading.");
+		const options = {
+			targetAspectRatio: activeCaptureAspectRatio,
+			projection: activeCaptureProjection,
+			contentBoundsNormalized: getNormalizedContentBounds(layers, width, height),
+			placementMode: shouldUseDirectWrapCapturePlacement(product, activePrintAreaPosition)
+				? "direct-wrap"
+				: "projected",
+		};
+		const panel = getPodPlacementPanel(width, height, options);
+		const crop = panel && getPodRasterCrop(options.contentBoundsNormalized, width, height);
+		const rasterWidth = crop?.width || width;
+		const rasterHeight = crop?.height || height;
+		const providerWidth = Number(activePlaceholderLayout?.width) || 3400;
+		const placementScale = crop ? clampNumber(panel.width * crop.width / width, 0.18, 2.6) : 1;
+		const pixelBudget = layers.some(({ type }) => type === "image") ? 8_000_000 : 12_000_000;
+		const scale = Math.min(
+			providerWidth * placementScale / rasterWidth,
+			4096 / Math.max(rasterWidth, rasterHeight),
+			Math.sqrt(pixelBudget / (rasterWidth * rasterHeight)),
+		);
+		const raster = await renderCanvas(node, { ...screenshotOptions, ...(crop || {}), scale });
+		if (!raster.width || !raster.height) throw new Error("Print artwork could not be rendered.");
+		const asset = buildPodBareCaptureAsset(raster, {
+			...options,
+			...(crop && { sourceWidth: width, sourceHeight: height, capturedCrop: crop }),
+		});
+		if (asset.uploadCanvas !== raster) {
+			raster.width = 1;
+			raster.height = 1;
+		}
+		return withCandleLabel(asset);
+	}
+
+	function withCandleLabel(asset) {
+		if (!showCandleLabel) return asset;
+		const labelCanvas = buildPodCandlePrintCanvas(
+			asset.uploadCanvas,
+			asset.placementParams,
+			activePlaceholderLayout?.width,
+			activeCaptureAspectRatio,
+		);
+		asset.uploadCanvas.width = 1;
+		asset.uploadCanvas.height = 1;
+		return {
+			uploadCanvas: labelCanvas,
+			placementParams: { x: 0.5, y: 0.5, scale: 1, angle: 0 },
+			designCoversPrintArea: true,
+			isFullPrintAreaCapture: true,
+			forceSourcePlacement: false,
+		};
+	}
+
 	function getBareDesignCaptureNode() {
 		return barePrintAreaRef.current || printAreaRef.current || bareDesignRef.current;
 	}
@@ -6998,39 +4037,37 @@ export default function CustomizeSelectedProduct() {
 		await waitForNextPaint(2);
 	}
 
-	function handleRemoveBgToggle(elementId) {
-		setElements((prev) =>
-			prev.map((item) => {
-				if (item.id !== elementId) return item;
-				if (item.type !== "image") return item;
-				const currentlyRemoved = item.bgRemoved;
-				return {
-					...item,
-					bgRemoved: !currentlyRemoved,
-					src: currentlyRemoved ? item.originalSrc : item.removedBgSrc,
-				};
-			})
-		);
+	async function handleRemoveBgToggle(elementId) {
+		const image = elementsRef.current.find((layer) => layer.id === elementId && layer.type === "image");
+		if (!image || uploadingImage) return;
+		let processed = image.removedBgSrc;
+		if (!image.bgRemoved && !processed) {
+			setUploadingImage(true);
+			try {
+				const imageWithoutBackground = await removePodPhotoBackground(image.originalSrc);
+				processed = (await uploadPodArtwork(imageWithoutBackground)).url;
+			} catch (error) {
+				messageApi.warning(error.message || "This background could not be removed.");
+				return;
+			} finally {
+				setUploadingImage(false);
+			}
+		}
+		setElements((current) => current.map((layer) => layer.id === elementId
+			? {
+				...layer,
+				removedBgSrc: processed,
+				bgRemoved: !image.bgRemoved,
+				src: image.bgRemoved ? image.originalSrc : processed,
+			}
+			: layer));
 	}
 
 	function buildResetElementState(item = {}) {
 		if (!item?.id) return item;
-		if (item.type === "text" && item.autoKind) {
-			const drafts = buildAutoGeneratedDesignDrafts({
-				messageId: item.autoKind === "message" ? item.id : Date.now(),
-				iconId: item.autoKind === "icon" ? item.id : Date.now() + 1,
-			});
-			const draft =
-				item.autoKind === "message" ? drafts?.message : drafts?.icon;
-			if (draft) {
-				return {
-					...item,
-					...draft,
-					id: item.id,
-					wasReset: true,
-					isAutoGenerated: true,
-				};
-			}
+		if (item.type === "text" && item.autoKind === "message" && designStyle !== "scratch") {
+			const draft = buildDefaultArtwork(item.id);
+			if (draft) return { ...draft, wasReset: true };
 		}
 
 		if (item.type === "text") {
@@ -7131,10 +4168,11 @@ export default function CustomizeSelectedProduct() {
 	}
 
 	const productDescription = stripHtmlTags(product.description || "");
-	const shouldTruncate = productDescription.split(/\s+/).length > 30;
+	const descriptionWordLimit = isMobile ? 18 : 30;
+	const shouldTruncate = productDescription.split(/\s+/).length > descriptionWordLimit;
 	const displayedDescription =
 		shouldTruncate && !isDescriptionExpanded
-			? truncateText(productDescription, 30)
+			? truncateText(productDescription, descriptionWordLimit)
 			: productDescription;
 
 	const seoSlug = toPodSlug(product.title || product.productName);
@@ -7184,6 +4222,13 @@ export default function CustomizeSelectedProduct() {
 		product.thumbnailImage?.[0]?.images?.[0]?.url ||
 		"https://serenejannat.com/logo192.png";
 	const schemaPrice = Number(String(displayedPrice || "").replace(/[^0-9.]/g, "")) || 0;
+	const snapshot = autoGeneratedSnapshotRef.current[activePrintAreaPosition];
+	const freshDesign = elements.length === 0 ? !defaultTextAdded : JSON.stringify(elements) === snapshot;
+	const archivedImage = !selectedGiftName && !advancedEditMode && freshDesign && designStyle !== "scratch" &&
+		(activeProductKind !== "mug" || mugQuickPlacementPreset === DEFAULT_POD_MUG_CAMERA) && !selectedElementId && !inlineEditId
+		? getArchivedPodMockup(product._id, activeVariantId, selectedOccasion, designStyle, activePrintAreaPosition)
+		: "";
+	const showArchivedImage = Boolean(archivedImage && archivedImage !== failedMockup);
 
 	// color/size/scent option objects:
 		const colorOpt = findProductOption(product, "color");
@@ -7287,47 +4332,37 @@ export default function CustomizeSelectedProduct() {
 				/>
 			</Helmet> : null}
 
-			{/*
-				Child Animation/Tutorial is intentionally disabled for now.
-				Keep this block commented for easy re-enable later.
-			*/}
-			{/*
-			<AnimationPODWalkThroughWrapper>
-				<AnimationPODWalkThrough
-					userAddedText={elements.some(
-						(el) =>
-							el.type === "text" &&
-							el.text.trim() !== "" &&
-							el.text !== "Start typing here..."
+			<StudioLayout>
+				<StudioHeading>
+					<Link to='/custom-gifts'>&lsaquo; All personalized gifts</Link>
+					<h1>{product.title || product.productName}</h1>
+					{displayedDescription && (
+						<p>
+							{displayedDescription}{" "}
+							{shouldTruncate && (
+								<button type='button' aria-expanded={isDescriptionExpanded} onClick={() => setIsDescriptionExpanded((expanded) => !expanded)}>
+									{isDescriptionExpanded ? "Show less" : "Read more"}
+								</button>
+							)}
+						</p>
 					)}
-					userAddedImage={!!elements.find((el) => el.type === "image")}
-					userAddedToCart={didUserAddToCart}
-					isSomethingSelected={!!selectedElementId}
-					userJustDoubleClickedCanvas={userJustDoubleClickedCanvas}
-					userJustSingleClickedText={userJustSingleClickedText}
-					hasMultipleSizeOrColor={hasMultipleSizeOrColor}
-					onUserAddToCart={handleAddToCart}
-					onUserUploadPhoto={() => {
-						hiddenGalleryInputRef.current?.click();
-					}}
-					onHandleColorChange={setSelectedColor}
-					onHandleSizeChange={setSelectedSize}
-					onHandleScentChange={setSelectedScent}
-					colorOptions={colorOpt?.values.map((v) => v.title) || []}
-					sizeOptions={sizeOpt?.values.map((v) => v.title) || []}
-					scentOptions={scentOpt?.values.map((v) => v.title) || []}
-					selectedColor={selectedColor}
-					selectedSize={selectedSize}
-					selectedScent={selectedScent}
-					variantExistsForColor={variantExistsForColor}
-					variantExistsForSize={variantExistsForOption}
-					variantExistsForScent={variantExistsForScent}
-				/>
-			</AnimationPODWalkThroughWrapper>
-			*/}
-
-			<Row gutter={[18, 20]}>
-				<Col xs={24} lg={12}>
+				</StudioHeading>
+				<StudioCanvas aria-label='Product preview'>
+					<StudioCanvasLabel>
+						<div>
+							<strong>Live preview</strong>
+							<span>{activeProductKind === "mug" ? getPodMugMockupConfig(mugQuickPlacementPreset).label : formatPrintAreaLabel(activePrintAreaPosition)}</span>
+						</div>
+						<StudioMockupButton
+							type='button'
+							aria-haspopup='dialog'
+							aria-busy={printifyPreviewPending}
+							onClick={() => void handlePreviewDesign("printify")}
+							disabled={printifyPreviewPending || previewCapturePending || isAddToCartDisabled || uploadingImage || !elements.length}
+						>
+							<PictureOutlined aria-hidden='true' /> Printify mockups
+						</StudioMockupButton>
+					</StudioCanvasLabel>
 					<StyledSlider {...sliderSettings}>
 						{filteredImages.map((image, idx) => {
 							if (idx > 0) {
@@ -7349,224 +4384,20 @@ export default function CustomizeSelectedProduct() {
 							}
 							// First slide => customization
 							return (
-								<div key={image.src}>
-									{isMobile && (
-										<MobileToolbarWrapper
-											className='noScreenshot pod-mobile-toolbar'
-											style={{
-												opacity: showMobileButtons ? 1 : 0,
-												transition: "opacity 0.8s ease-in",
-											}}
-										>
-											<MobileLeftCorner>
-												{colorOpt?.values?.length > 0 && (
-													<Select
-														aria-label='Color'
-														style={{ width: "100%", marginBottom: 8 }}
-														placeholder='Color'
-														value={selectedColor}
-														onChange={(val) => {
-															setSelectedColor(val);
-															setHasChangedSizeOrColor(true);
-														}}
-													>
-														{colorOpt.values.map((cObj) => (
-															<Option
-																key={cObj.id || cObj.title}
-																value={getOptionDisplayLabel(cObj, cObj.title)}
-															>
-																{getOptionDisplayLabel(cObj, cObj.title)}
-															</Option>
-														))}
-													</Select>
-												)}
-
-												{sizeOpt?.values?.length > 0 && (
-													<Select
-														aria-label='Size'
-														style={{ width: "100%", marginBottom: 8 }}
-														placeholder='Size'
-														value={selectedSize}
-														onChange={(val) => {
-															setSelectedSize(val);
-															setHasChangedSizeOrColor(true);
-														}}
-													>
-														{sizeOpt.values.map((sizeObj) => {
-															const isDisabled = !variantExistsForOption(
-																sizeObj,
-																selectedColor,
-																selectedScent
-															);
-															return (
-																<Option
-																	key={sizeObj.title}
-																	value={sizeObj.title}
-																	disabled={isDisabled}
-																	style={{
-																		color: isDisabled ? "#aaa" : "inherit",
-																	}}
-																>
-																	{sizeObj.title}
-																</Option>
-															);
-														})}
-													</Select>
-												)}
-
-												{/* SCENT if present */}
-												{scentOpt?.values?.length > 0 && (
-													<Select
-														aria-label='Scent'
-														style={{ width: "100%" }}
-														placeholder='Scent'
-														value={selectedScent}
-														onChange={(val) => {
-															setSelectedScent(val);
-															setHasChangedSizeOrColor(true);
-														}}
-													>
-														{scentOpt.values.map((scObj) => {
-															const isDisabled = !variantExistsForScent(
-																scObj,
-																selectedColor,
-																selectedSize
-															);
-															return (
-																<Option
-																	key={scObj.title}
-																	value={scObj.title}
-																	disabled={isDisabled}
-																	style={{
-																		color: isDisabled ? "#aaa" : "inherit",
-																	}}
-																>
-																	{scObj.title}
-																</Option>
-															);
-														})}
-													</Select>
-												)}
-											</MobileLeftCorner>
-
-											<FloatingActions>
-												<Button
-													type='primary'
-													icon={<ShoppingCartOutlined />}
-													onClick={handleAddToCart}
-													disabled={isAddToCartDisabled}
-												>
-													{isAddToCartDisabled
-														? "Processing..."
-														: "Add to Cart"}
-												</Button>
-												<PreviewDesignButton
-													type='default'
-													icon={<EyeOutlined />}
-													onClick={handlePreviewDesign}
-													disabled={isPreviewButtonDisabled || isPreviewLoading}
-													$isLoading={isPreviewLoading}
-												>
-													{isPreviewLoading
-														? "Preparing Preview..."
-														: "Preview Design"}
-												</PreviewDesignButton>
-												<Button
-													icon={<EditOutlined />}
-													onClick={() => {
-														setMobileTextInput("");
-														setTextModalVisible(true);
-														try {
-															if (
-																ReactGA &&
-																typeof ReactGA.event === "function"
-															) {
-																ReactGA.event({
-																	category: "User Added Text In Custom Design",
-																	action: "User Added Text In Custom Design",
-																	label: "User Added Text In Custom Design",
-																});
-																ReactPixel.track("CustomizeProduct", {
-																	content_name:
-																		product.title || product.productName,
-																	content_ids: [product._id],
-																	content_type: "product",
-																});
-															}
-														} catch {}
-													}}
-												>
-													Add Text
-												</Button>
-
-												<Button
-													icon={<CameraOutlined />}
-													onClick={() => hiddenCameraInputRef.current.click()}
-												>
-													Take Photo
-												</Button>
-												<input
-													type='file'
-													aria-label='Take a photo'
-													accept='image/*'
-													capture='environment'
-													ref={hiddenCameraInputRef}
-													style={{ display: "none" }}
-													onChange={(e) => {
-														if (e.target.files?.length) {
-															addImageElement(e.target.files[0]);
-														}
-													}}
-												/>
-
-												<Button
-													icon={<CloudUploadOutlined />}
-													onClick={() => {
-														try {
-															if (
-																ReactGA &&
-																typeof ReactGA.event === "function"
-															) {
-																ReactGA.event({
-																	category:
-																		"User Uploaded Image In Custom Design",
-																	action:
-																		"User Uploaded Image In Custom Design",
-																	label: "User Uploaded Image In Custom Design",
-																});
-																ReactPixel.track("CustomizeProduct", {
-																	content_name:
-																		product.title || product.productName,
-																	content_ids: [product._id],
-																	content_type: "product",
-																});
-															}
-														} catch {}
-														hiddenGalleryInputRef.current.click();
-													}}
-												>
-													Upload Image
-												</Button>
-												<input
-													type='file'
-													aria-label='Upload custom image'
-													accept='image/*,.jpg,.jpeg,.png,.gif,.webp,.heic,.HEIC,.heif,.HEIF'
-													ref={hiddenGalleryInputRef}
-													style={{ display: "none" }}
-													onChange={(e) => {
-														if (e.target.files?.length) {
-															addImageElement(e.target.files[0]);
-														}
-													}}
-													/>
-												</FloatingActions>
-											</MobileToolbarWrapper>
-										)}
-
+								<div key='design-preview'>
 									<DesignOverlay ref={designOverlayRef}>
-										<OverlayImage
+										{showArchivedImage ? (
+											<OverlayImage as='img'
+												src={archivedImage}
+												alt={`${product.title} with the ${selectedOccasion} design`}
+												width={1200}
+												height={1050}
+												fetchPriority='high'
+												onError={() => setFailedMockup(archivedImage)}
+											/>
+										) : <OverlayImage
 											src={image.src}
-											alt={`${product.title}-front`}
+											alt={`${product.title} - ${formatPrintAreaLabel(activePrintAreaPosition)}`}
 											width={720}
 											height={720}
 											loading='eager'
@@ -7576,7 +4407,7 @@ export default function CustomizeSelectedProduct() {
 											widths={POD_DETAIL_IMAGE_WIDTHS}
 											enableFetchOptimization
 											crossOrigin='anonymous'
-										/>
+										/>}
 										{showCenterGuides.horizontal && (
 											<HorizontalCenterIndicator />
 										)}
@@ -7585,10 +4416,12 @@ export default function CustomizeSelectedProduct() {
 										<PrintArea
 											id='print-area'
 											ref={printAreaRef}
-											style={printAreaFrame}
+											$editing={advancedEditMode || Boolean(selectedElementId)}
+											style={showArchivedImage ? { ...printAreaFrame, opacity: 0 } : printAreaFrame}
 											onDoubleClick={handleBlankAreaDoubleClick}
 											onContextMenu={handlePrintAreaContextMenu}
 										>
+											{showCandleLabel && !showArchivedImage && <PodCandleLabel />}
 											{showCenterGuides.vertical && <CenterIndicator />}
 											{elementAlignmentGuides.vertical != null && (
 												<ElementVerticalAlignmentIndicator
@@ -7613,7 +4446,7 @@ export default function CustomizeSelectedProduct() {
 														}}
 													/>
 												)}
-											<DottedOverlay className='noScreenshot' />
+											{advancedEditMode && <DottedOverlay className='noScreenshot' />}
 											{renderDesignElements()}
 										</PrintArea>
 										{frameContextMenu.visible && (
@@ -7652,55 +4485,86 @@ export default function CustomizeSelectedProduct() {
 						})}
 					</StyledSlider>
 					{renderMobileSelectedFrameControls()}
-				</Col>
+				</StudioCanvas>
+				<StudioControls>
+					<StudioPanel aria-labelledby='pod-design-heading'>
+						<h2 id='pod-design-heading'>Design your gift</h2>
+						<StudioFields>
+							<label>
+								Occasion
+								<select value={selectedOccasion} onChange={(event) => syncPersonalization(event.target.value, giftNameDraft)}>
+									{POD_OCCASION_OPTIONS.map((item) => (
+										<option key={item.value} value={item.value}>{item.value}</option>
+									))}
+								</select>
+							</label>
+							<label>
+								Name (optional)
+								<input
+									type='text'
+									value={giftNameDraft}
+									maxLength={40}
+									placeholder='Enter a name'
+									onChange={(event) => setGiftNameDraft(event.target.value)}
+									onBlur={() => {
+										const { name } = syncPersonalization(selectedOccasion, giftNameDraft);
+										setGiftNameDraft(name);
+									}}
+									onKeyDown={(event) => {
+										if (event.key === "Enter") event.currentTarget.blur();
+									}}
+								/>
+							</label>
+						</StudioFields>
+						<PodDesignPicker
+							occasion={selectedOccasion}
+							name={selectedGiftName}
+							surfaceColor={artworkSurfaceColor}
+							value={designStyle === "scratch" ? "blank" : designStyle}
+							onChange={applyDesignStyle}
+							onStartFromScratch={() => applyDesignStyle("scratch")}
+						/>
+					</StudioPanel>
 
-				{/* RIGHT COLUMN */}
-				<Col xs={24} lg={12}>
-					<ProductTitle level={3}>{product.title}</ProductTitle>
-					<ProductDescription>
-						{displayedDescription}
-						{shouldTruncate && (
-							<span>
-								{" "}
-								<Button
-									type='link'
-									onClick={() =>
-										setIsDescriptionExpanded(!isDescriptionExpanded)
-									}
-								>
-									{isDescriptionExpanded ? "Hide" : "See more"}
-								</Button>
-							</span>
-						)}
-					</ProductDescription>
+					{[colorOpt, sizeOpt, scentOpt].some((option) => option?.values?.length) && (
+						<StudioPanel aria-labelledby='pod-options-heading'>
+							<h2 id='pod-options-heading'>Product options</h2>
+							<StudioFields>
+								{[
+									{ label: "Color", option: colorOpt, value: selectedColor, onChange: setSelectedColor },
+									{ label: "Size", option: sizeOpt, value: selectedSize, onChange: setSelectedSize,
+										unavailable: (item) => !variantExistsForOption(item, selectedColor, selectedScent) },
+									{ label: "Scent", option: scentOpt, value: selectedScent, onChange: setSelectedScent,
+										unavailable: (item) => !variantExistsForScent(item, selectedColor, selectedSize) },
+								].filter(({ option }) => option?.values?.length).map(({ label, option, value, onChange, unavailable }) => (
+									<label key={label}>
+										{label}
+										<select value={value} onChange={(event) => {
+											onChange(event.target.value);
+											setHasChangedSizeOrColor(true);
+										}}>
+											{option.values.map((item) => {
+												const optionValue = label === "Color" ? getOptionDisplayLabel(item, item.title) : item.title;
+												return <option key={item.id || item.title} value={optionValue} disabled={unavailable?.(item)}>{optionValue}</option>;
+											})}
+										</select>
+									</label>
+								))}
+							</StudioFields>
+						</StudioPanel>
+					)}
 
-					<div style={{ marginBottom: 16 }}>
-						<strong>Price: </strong>
-						<span
-							style={{
-								fontSize: "1.1rem",
-								color: "var(--text-color-dark)",
-								fontWeight: "bolder",
-							}}
-						>
-							{displayedPrice}
-						</span>
-					</div>
-
-					{(availablePrintAreaPositions.length > 1 || printAreaHelperText) && (
-						<PrintSurfacePanel className='noScreenshot'>
-							<PrintSurfaceLabel>
-								{availablePrintAreaPositions.length > 1
-									? "Print Area"
-									: "Placement Guidance"}
-							</PrintSurfaceLabel>
+					{(availablePrintAreaPositions.length > 1 || printAreaHelperText || shouldShowMugQuickPlacements) && (
+						<StudioPanel aria-labelledby='pod-placement-heading'>
+							<h2 id='pod-placement-heading'>Print placement</h2>
 							{availablePrintAreaPositions.length > 1 && (
-								<PrintSurfaceButtons>
+								<PrintSurfaceButtons aria-label='Print area' role='group'>
 									{availablePrintAreaPositions.map((position) => (
 										<PrintSurfaceButton
 											key={position}
 											type='button'
 											$active={activePrintAreaPosition === position}
+											aria-pressed={activePrintAreaPosition === position}
 											onClick={() => setActivePrintAreaPosition(position)}
 										>
 											{formatPrintAreaLabel(position)}
@@ -7708,688 +4572,148 @@ export default function CustomizeSelectedProduct() {
 									))}
 								</PrintSurfaceButtons>
 							)}
-							{printAreaHelperText && (
-								<PrintSurfaceHint>{printAreaHelperText}</PrintSurfaceHint>
-							)}
 							{shouldShowMugQuickPlacements && (
-								<>
-									<PrintSurfaceLabel>Quick Placement</PrintSurfaceLabel>
-									<PrintSurfaceButtons>
+								<PrintSurfaceButtons aria-label='Mug placement' role='group'>
+									{["left", "front", "right"].map((position) => (
 										<PrintSurfaceButton
+											key={position}
 											type='button'
-											$active={mugQuickPlacementPreset === "left"}
-											onClick={() => handleMugQuickPlacement("left")}
+											$active={mugQuickPlacementPreset === position}
+											aria-pressed={mugQuickPlacementPreset === position}
+											onClick={() => setMugQuickPlacementPreset(position)}
 										>
-											Left Side
+											{getPodMugMockupConfig(position).label}
 										</PrintSurfaceButton>
-										<PrintSurfaceButton
-											type='button'
-											$active={mugQuickPlacementPreset === "front"}
-											onClick={() => handleMugQuickPlacement("front")}
-										>
-											Front
-										</PrintSurfaceButton>
-										<PrintSurfaceButton
-											type='button'
-											$active={mugQuickPlacementPreset === "right"}
-											onClick={() => handleMugQuickPlacement("right")}
-										>
-											Right Side
-										</PrintSurfaceButton>
-									</PrintSurfaceButtons>
-								</>
-							)}
-						</PrintSurfacePanel>
-					)}
-
-					{isMobile && (
-						<MobileQuickPersonalizationPanel className='noScreenshot'>
-							<MobileQuickPersonalizationGrid>
-								<Select
-									aria-label='Occasion'
-									style={{ width: "100%" }}
-									value={selectedOccasion}
-									onChange={(value) =>
-										syncPersonalization(value, selectedGiftName)
-									}
-								>
-									{POD_OCCASION_OPTIONS.map((item) => (
-										<Option key={item.value} value={item.value}>
-											<span>
-												{item.icon} {item.value}
-											</span>
-										</Option>
 									))}
-								</Select>
-								<Input
-									value={selectedGiftName}
-									onChange={(e) =>
-										syncPersonalization(selectedOccasion, e.target.value)
-									}
-									placeholder='Name (optional)'
-									maxLength={40}
-								/>
-							</MobileQuickPersonalizationGrid>
-						</MobileQuickPersonalizationPanel>
+								</PrintSurfaceButtons>
+							)}
+							{printAreaHelperText && <p>{printAreaHelperText}</p>}
+						</StudioPanel>
 					)}
 
-					{!isMobile && (
-						<DesktopActionBar>
-							<PreviewDesignButton
-								type='default'
-								icon={<EyeOutlined />}
-								onClick={handlePreviewDesign}
-								disabled={isPreviewButtonDisabled || isPreviewLoading}
-								$isLoading={isPreviewLoading}
-								block
-							>
-								{isPreviewLoading ? "Preparing Preview..." : "Preview Design"}
-							</PreviewDesignButton>
-							<Button
-								type='primary'
-								icon={<ShoppingCartOutlined />}
-								onClick={handleAddToCart}
-								disabled={isAddToCartDisabled}
-								block
-							>
-								{isAddToCartDisabled ? "Processing..." : "Add to Cart"}
-							</Button>
-						</DesktopActionBar>
-					)}
-
-					{!isMobile && (
-						<>
-							<PersonalizationPanel>
-								<Title
-									level={4}
-									style={{ color: "var(--text-color-dark)", marginBottom: 8 }}
-								>
-									Gift Personalization
-								</Title>
-								<Row gutter={12}>
-									<Col span={12}>
-										<Select
-											aria-label='Occasion'
-											style={{ width: "100%" }}
-											value={selectedOccasion}
-											onChange={(value) =>
-												syncPersonalization(value, selectedGiftName)
-											}
-										>
-											{POD_OCCASION_OPTIONS.map((item) => (
-												<Option key={item.value} value={item.value}>
-													<span>
-														{item.icon} {item.value}
-													</span>
-												</Option>
-											))}
-										</Select>
-									</Col>
-									<Col span={12}>
-										<Input
-											value={selectedGiftName}
-											onChange={(e) =>
-												syncPersonalization(selectedOccasion, e.target.value)
-											}
-											placeholder='Name (optional)'
-											maxLength={40}
-										/>
-									</Col>
-								</Row>
-								<PresetPreviewBox>
-								<PresetPreviewText
-										style={{
-											color: effectiveOccasionStylePreset.textColor,
-											backgroundColor: effectiveOccasionStylePreset.backgroundColor,
-											backgroundImage: `linear-gradient(140deg, ${
-												effectiveOccasionStylePreset.messageGradientStart ||
-												effectiveOccasionStylePreset.backgroundColor
-											} 0%, ${
-												effectiveOccasionStylePreset.messageGradientEnd ||
-												effectiveOccasionStylePreset.backgroundColor
-											} 100%)`,
-											fontFamily: effectiveOccasionStylePreset.fontFamily,
-											fontSize: `${Math.max(16, effectiveOccasionStylePreset.fontSize - 6)}px`,
-											fontWeight: effectiveOccasionStylePreset.fontWeight,
-											fontStyle: effectiveOccasionStylePreset.fontStyle,
-											letterSpacing:
-												effectiveOccasionStylePreset.letterSpacing || "0.08px",
-											textShadow:
-												effectiveOccasionStylePreset.textShadow ||
-												"0 1px 2px rgba(16, 33, 24, 0.16)",
-											borderRadius: `${effectiveOccasionStylePreset.borderRadius}px`,
-											border: `${clampNumber(
-												Number(effectiveOccasionStylePreset.messageBorderWidth) || 2,
-												1,
-												4,
-											)}px solid ${
-												effectiveOccasionStylePreset.messageBorderColor ||
-												effectiveOccasionStylePreset.accentBorderColor ||
-												"rgba(31, 41, 55, 0.2)"
-											}`,
-											boxShadow:
-												effectiveOccasionStylePreset.messageShadow ||
-												"0 6px 16px rgba(16, 33, 24, 0.12)",
-										}}
-									>
-										<PresetIconBubble
-											style={{
-												color: effectiveOccasionStylePreset.accentTextColor,
-												backgroundColor:
-													effectiveOccasionStylePreset.accentBackgroundColor,
-												backgroundImage: `linear-gradient(145deg, ${
-													effectiveOccasionStylePreset.accentBackgroundColor ||
-													effectiveOccasionStylePreset.messageGradientStart ||
-													"#ffffff"
-												} 0%, ${
-													effectiveOccasionStylePreset.accentBackgroundColor2 ||
-													effectiveOccasionStylePreset.accentBackgroundColor ||
-													"#f3f4f6"
-												} 100%)`,
-												borderColor: effectiveOccasionStylePreset.accentBorderColor,
-												boxShadow:
-													effectiveOccasionStylePreset.accentShadow ||
-													"0 5px 13px rgba(16, 33, 24, 0.1)",
-												textShadow:
-													effectiveOccasionStylePreset.textShadow ||
-													"0 1px 2px rgba(16, 33, 24, 0.16)",
-											}}
-										>
-											{effectiveOccasionStylePreset.accentIcon ||
-												selectedOccasionMeta.icon}
-										</PresetIconBubble>
-										<span>
-											{effectiveOccasionStylePreset.ornamentLeft || ""}
-											{effectiveOccasionStylePreset.ornamentLeft ? " " : ""}
-											{buildGiftMessage(selectedOccasion, selectedGiftName)}
-											{effectiveOccasionStylePreset.ornamentRight ? " " : ""}
-											{effectiveOccasionStylePreset.ornamentRight || ""}
-										</span>
-									</PresetPreviewText>
-								</PresetPreviewBox>
-								<Switch
-									checked={advancedEditMode}
-									onChange={handleAdvancedModeChange}
-									checkedChildren='Advanced on'
-									unCheckedChildren='Simple mode'
-								/>
-							</PersonalizationPanel>
-
-							<CustomizePanel className='whole-select-options'>
-								<Title
-									level={4}
-									style={{ color: "var(--text-color-dark)", marginBottom: 8 }}
-								>
-									Select Options:
-								</Title>
-								<Row gutter={12}>
-									{colorOpt?.values?.length > 0 && (
-										<Col span={12}>
-											<Select
-												aria-label='Color'
-												style={{ width: "100%" }}
-												className='selectDesktopOrMobile'
-												placeholder='Color'
-												value={selectedColor}
-												onChange={(val) => {
-													setSelectedColor(val);
-													setHasChangedSizeOrColor(true);
-												}}
-											>
-												{colorOpt.values.map((cObj) => (
-													<Option
-														key={cObj.id || cObj.title}
-														value={getOptionDisplayLabel(cObj, cObj.title)}
-													>
-														{getOptionDisplayLabel(cObj, cObj.title)}
-													</Option>
-												))}
-											</Select>
-										</Col>
-									)}
-
-									{sizeOpt?.values?.length > 0 && (
-										<Col span={12}>
-											<Select
-												aria-label='Size'
-												style={{ width: "100%" }}
-												className='selectDesktopOrMobile'
-												placeholder='Size'
-												value={selectedSize}
-												onChange={(val) => {
-													setSelectedSize(val);
-													setHasChangedSizeOrColor(true);
-												}}
-											>
-												{sizeOpt.values.map((sizeObj) => {
-													const isDisabled = !variantExistsForOption(
-														sizeObj,
-														selectedColor,
-														selectedScent
-													);
-													return (
-														<Option
-															key={sizeObj.title}
-															value={sizeObj.title}
-															disabled={isDisabled}
-															style={{ color: isDisabled ? "#aaa" : "inherit" }}
-														>
-															{sizeObj.title}
-														</Option>
-													);
-												})}
-											</Select>
-										</Col>
-									)}
-								</Row>
-
-								{scentOpt?.values?.length > 0 && (
-									<Row gutter={12} style={{ marginTop: 16 }}>
-										<Col span={24}>
-											<Title
-												level={4}
-												style={{
-													color: "var(--text-color-dark)",
-													marginBottom: 8,
-												}}
-											>
-												Scent:
-											</Title>
-											<Select
-												aria-label='Scent'
-												style={{ width: "100%" }}
-												className='selectDesktopOrMobile'
-												placeholder='Scent'
-												value={selectedScent}
-												onChange={(val) => {
-													setSelectedScent(val);
-													setHasChangedSizeOrColor(true);
-												}}
-											>
-												{scentOpt.values.map((scObj) => {
-													const isDisabled = !variantExistsForScent(
-														scObj,
-														selectedColor,
-														selectedSize
-													);
-													return (
-														<Option
-															key={scObj.title}
-															value={scObj.title}
-															disabled={isDisabled}
-															style={{ color: isDisabled ? "#aaa" : "inherit" }}
-														>
-															{scObj.title}
-														</Option>
-													);
-												})}
-											</Select>
-										</Col>
-									</Row>
-								)}
-
-								<Divider style={{ margin: "16px 0" }} />
-
-								<Title level={4} style={{ color: "var(--text-color-dark)" }}>
-									Add/Update Text
-								</Title>
-								<Row gutter={8}>
-									<Col span={24}>
-										<Input.TextArea
-											placeholder='Enter text here'
-											value={userText}
-											onChange={(e) => setUserText(e.target.value)}
-											autoSize={{ minRows: 2, maxRows: 6 }}
-										/>
-									</Col>
-								</Row>
-								<div style={{ marginTop: 12 }}>
-									<Button
-										type='primary'
-										block
-										onClick={() => addTextElement(null, true)}
-									>
-										Add Text
+					<StudioEditor open={advancedEditMode} onToggle={(event) => {
+						if (event.currentTarget.open !== advancedEditMode) handleAdvancedModeChange(event.currentTarget.open);
+					}}>
+						<summary>Add your own text or image</summary>
+						<StudioEditorBody>
+							<p>Select artwork on the preview to move, resize, or edit it.</p>
+							<Input.TextArea
+								aria-label='Custom text'
+								placeholder='Type a message'
+								value={userText}
+								onChange={(event) => setUserText(event.target.value)}
+								autoSize={{ minRows: 2, maxRows: 5 }}
+							/>
+							<StudioEditorActions>
+								<Button type='default' icon={<EditOutlined />} onClick={() => addTextElement(null, true)}>
+									Add text
+								</Button>
+								{isMobile && (
+									<Button type='default' icon={<CameraOutlined />} onClick={() => hiddenCameraInputRef.current?.click()}>
+										Take photo
 									</Button>
-								</div>
-
-								<Divider />
-								<Title level={4}>Upload Your Image</Title>
-
-								<UploadZone {...getRootProps()}>
-									<input {...getInputProps({ "aria-label": "Upload custom image" })} />
-									<p>Drag &amp; drop or click to select an image</p>
-								</UploadZone>
-							</CustomizePanel>
-						</>
-					)}
-
-				</Col>
-			</Row>
-
-			{/* MOBILE BOTTOM PANEL */}
-			{isMobile && (
-				<MobileBottomPanel>
-					<Divider />
-					<CustomizePanel>
-						<Title
-							level={4}
-							style={{ color: "var(--text-color-dark)", marginBottom: 8 }}
-						>
-							Gift Personalization
-						</Title>
-						<PresetPreviewBox>
-						<PresetPreviewText
-								style={{
-									color: effectiveOccasionStylePreset.textColor,
-									backgroundColor: effectiveOccasionStylePreset.backgroundColor,
-									backgroundImage: `linear-gradient(140deg, ${
-										effectiveOccasionStylePreset.messageGradientStart ||
-										effectiveOccasionStylePreset.backgroundColor
-									} 0%, ${
-										effectiveOccasionStylePreset.messageGradientEnd ||
-										effectiveOccasionStylePreset.backgroundColor
-									} 100%)`,
-									fontFamily: effectiveOccasionStylePreset.fontFamily,
-									fontSize: `${Math.max(14, effectiveOccasionStylePreset.fontSize - 8)}px`,
-									fontWeight: effectiveOccasionStylePreset.fontWeight,
-									fontStyle: effectiveOccasionStylePreset.fontStyle,
-									letterSpacing: effectiveOccasionStylePreset.letterSpacing || "0.08px",
-									textShadow:
-										effectiveOccasionStylePreset.textShadow ||
-										"0 1px 2px rgba(16, 33, 24, 0.16)",
-									borderRadius: `${effectiveOccasionStylePreset.borderRadius}px`,
-									border: `${clampNumber(
-										Number(effectiveOccasionStylePreset.messageBorderWidth) || 2,
-										1,
-										4,
-									)}px solid ${
-										effectiveOccasionStylePreset.messageBorderColor ||
-										effectiveOccasionStylePreset.accentBorderColor ||
-										"rgba(31, 41, 55, 0.2)"
-									}`,
-									boxShadow:
-										effectiveOccasionStylePreset.messageShadow ||
-										"0 6px 16px rgba(16, 33, 24, 0.12)",
+								)}
+							</StudioEditorActions>
+							<input
+								type='file'
+								aria-label='Take a photo'
+								accept='image/*'
+								capture='environment'
+								ref={hiddenCameraInputRef}
+								hidden
+								onChange={(event) => {
+									const [photo] = event.target.files || [];
+									if (photo) void addImageElement(photo);
+									event.target.value = "";
 								}}
-							>
-								<PresetIconBubble
-									style={{
-										color: effectiveOccasionStylePreset.accentTextColor,
-										backgroundColor: effectiveOccasionStylePreset.accentBackgroundColor,
-										backgroundImage: `linear-gradient(145deg, ${
-											effectiveOccasionStylePreset.accentBackgroundColor ||
-											effectiveOccasionStylePreset.messageGradientStart ||
-											"#ffffff"
-										} 0%, ${
-											effectiveOccasionStylePreset.accentBackgroundColor2 ||
-											effectiveOccasionStylePreset.accentBackgroundColor ||
-											"#f3f4f6"
-										} 100%)`,
-										borderColor: effectiveOccasionStylePreset.accentBorderColor,
-										boxShadow:
-											effectiveOccasionStylePreset.accentShadow ||
-											"0 5px 13px rgba(16, 33, 24, 0.1)",
-										textShadow:
-											effectiveOccasionStylePreset.textShadow ||
-											"0 1px 2px rgba(16, 33, 24, 0.16)",
-									}}
-								>
-									{effectiveOccasionStylePreset.accentIcon || selectedOccasionMeta.icon}
-								</PresetIconBubble>
-								<span>
-									{effectiveOccasionStylePreset.ornamentLeft || ""}
-									{effectiveOccasionStylePreset.ornamentLeft ? " " : ""}
-									{buildGiftMessage(selectedOccasion, selectedGiftName)}
-									{effectiveOccasionStylePreset.ornamentRight ? " " : ""}
-									{effectiveOccasionStylePreset.ornamentRight || ""}
-								</span>
-							</PresetPreviewText>
-						</PresetPreviewBox>
-						<Switch
-							checked={advancedEditMode}
-							onChange={handleAdvancedModeChange}
-							checkedChildren='Advanced'
-							unCheckedChildren='Simple'
-						/>
-						<Divider style={{ margin: "16px 0" }} />
+							/>
+							<UploadZone {...getRootProps()}>
+								<input {...getInputProps({ "aria-label": "Upload custom image" })} />
+								<p><CloudUploadOutlined aria-hidden='true' /> Choose an image or drop it here</p>
+							</UploadZone>
+						</StudioEditorBody>
+					</StudioEditor>
 
-						<Title
-							level={4}
-							style={{ color: "var(--text-color-dark)", marginBottom: 8 }}
+					{designStyle === "scratch" && !elements.length && <p role='status'>Add text or an image to preview your own design.</p>}
+					<StudioPurchase className='noScreenshot'>
+						<strong aria-label='Price'>{displayedPrice}</strong>
+						<PreviewDesignButton
+							type='default'
+							icon={<EyeOutlined />}
+							aria-haspopup='dialog'
+							onClick={() => void handlePreviewDesign("local")}
+							disabled={previewCapturePending || isAddToCartDisabled || uploadingImage || !elements.length}
 						>
-							Select Options:
-						</Title>
-						<Row gutter={12}>
-							{colorOpt?.values?.length > 0 && (
-								<Col span={12}>
-									<Select
-										aria-label='Color'
-										style={{ width: "100%" }}
-										placeholder='Color'
-										value={selectedColor}
-										onChange={(val) => {
-											setSelectedColor(val);
-											setHasChangedSizeOrColor(true);
-										}}
-									>
-										{colorOpt.values.map((cObj) => (
-											<Option
-												key={cObj.id || cObj.title}
-												value={getOptionDisplayLabel(cObj, cObj.title)}
-											>
-												{getOptionDisplayLabel(cObj, cObj.title)}
-											</Option>
-										))}
-									</Select>
-								</Col>
-							)}
-
-							{sizeOpt?.values?.length > 0 && (
-								<Col span={12}>
-									<Select
-										aria-label='Size'
-										style={{ width: "100%" }}
-										placeholder='Size'
-										value={selectedSize}
-										onChange={(val) => {
-											setSelectedSize(val);
-											setHasChangedSizeOrColor(true);
-										}}
-									>
-										{sizeOpt.values.map((sizeObj) => {
-											const isDisabled = !variantExistsForOption(
-												sizeObj,
-												selectedColor,
-												selectedScent
-											);
-											return (
-												<Option
-													key={sizeObj.title}
-													value={sizeObj.title}
-													disabled={isDisabled}
-													style={{ color: isDisabled ? "#aaa" : "inherit" }}
-												>
-													{sizeObj.title}
-												</Option>
-											);
-										})}
-									</Select>
-								</Col>
-							)}
-						</Row>
-
-						{/* Scent if any */}
-						{scentOpt?.values?.length > 0 && (
-							<>
-								<Divider style={{ margin: "16px 0" }} />
-								<Title level={4} style={{ color: "var(--text-color-dark)" }}>
-									Scent
-								</Title>
-								<Select
-									aria-label='Scent'
-									style={{ width: "100%" }}
-									placeholder='Scent'
-									value={selectedScent}
-									onChange={(val) => {
-										setSelectedScent(val);
-										setHasChangedSizeOrColor(true);
-									}}
-								>
-									{scentOpt.values.map((scObj) => {
-										const isDisabled = !variantExistsForScent(
-											scObj,
-											selectedColor,
-											selectedSize
-										);
-										return (
-											<Option
-												key={scObj.title}
-												value={scObj.title}
-												disabled={isDisabled}
-												style={{ color: isDisabled ? "#aaa" : "inherit" }}
-											>
-												{scObj.title}
-											</Option>
-										);
-									})}
-								</Select>
-							</>
-						)}
-
-						<Divider style={{ margin: "16px 0" }} />
-
-						<Title level={4} style={{ color: "var(--text-color-dark)" }}>
-							Add/Update Text
-						</Title>
-						<Row gutter={8}>
-							<Col span={24}>
-								<Input.TextArea
-									placeholder='Enter text here'
-									value={userText}
-									onChange={(e) => setUserText(e.target.value)}
-									autoSize={{ minRows: 2, maxRows: 6 }}
-								/>
-							</Col>
-						</Row>
-						<div style={{ marginTop: 12 }}>
-							<Button
-								type='primary'
-								block
-								onClick={() => addTextElement(null, true)}
-							>
-								Add Text
-							</Button>
-						</div>
-
-						<Divider />
-						<Title level={4}>Upload Your Image</Title>
-						<UploadZone {...getRootProps()}>
-							<input {...getInputProps({ "aria-label": "Upload custom image" })} />
-							<p>Drag &amp; drop or tap to select an image</p>
-						</UploadZone>
-
-						<Divider />
-						<MobileStickyActions className='noScreenshot'>
-							<PreviewDesignButton
-								type='default'
-								icon={<EyeOutlined />}
-								onClick={handlePreviewDesign}
-								disabled={isPreviewButtonDisabled || isPreviewLoading}
-								$isLoading={isPreviewLoading}
-								block
-							>
-								{isPreviewLoading ? "Preparing Preview..." : "Preview Design"}
-							</PreviewDesignButton>
-							<Button
-								type='primary'
-								icon={<ShoppingCartOutlined />}
-								onClick={handleAddToCart}
-								disabled={isAddToCartDisabled}
-								block
-							>
-								{isAddToCartDisabled ? "Processing..." : "Add to Cart"}
-							</Button>
-						</MobileStickyActions>
-					</CustomizePanel>
-				</MobileBottomPanel>
-			)}
-
-			{/* MOBILE TEXT MODAL */}
-			<Modal
-				title='Add Your Text'
-				open={textModalVisible}
-				onCancel={() => setTextModalVisible(false)}
-				onOk={() => {
-					addTextElement(mobileTextInput, true);
-					setMobileTextInput("");
-					setTextModalVisible(false);
-				}}
-			>
-				<Input
-					placeholder='Type your text here...'
-					value={mobileTextInput}
-					onChange={(e) => setMobileTextInput(e.target.value)}
-				/>
-			</Modal>
+							Preview
+						</PreviewDesignButton>
+						<StudioPrimaryButton
+							type='primary'
+							icon={<ShoppingCartOutlined />}
+							onClick={handleAddToCart}
+							disabled={isAddToCartDisabled || previewCapturePending || uploadingImage || !elements.length}
+						>
+							{isAddToCartDisabled ? "Adding..." : "Add to cart"}
+						</StudioPrimaryButton>
+					</StudioPurchase>
+				</StudioControls>
+			</StudioLayout>
 
 			<Modal
-				title='Preview Design'
-				open={isPreviewModalVisible}
-				onCancel={() => {
-					handleClosePreviewModal();
-				}}
-				closable={!isPreviewLoading}
-				maskClosable={!isPreviewLoading}
-				keyboard={!isPreviewLoading}
+				title={isPrintifyPreview ? "Printify mockups" : "Preview your gift"}
+				open={Boolean(previewModal)}
+				onCancel={handleClosePreviewModal}
 				footer={[
-					<Button
+					<StudioPrimaryButton
 						key='add-to-cart'
 						type='primary'
 						icon={<ShoppingCartOutlined />}
 						onClick={handlePreviewModalAddToCart}
-						disabled={isPreviewLoading || isAddToCartDisabled}
+						disabled={isPreviewLoading || previewCapturePending || isAddToCartDisabled || uploadingImage}
 					>
 						{isAddToCartDisabled ? "Processing..." : "Add to Cart"}
-					</Button>,
-					<Button
-						key='close'
-						onClick={() => {
-							handleClosePreviewModal();
-						}}
-						disabled={isPreviewLoading}
-					>
-						Close
-					</Button>,
+					</StudioPrimaryButton>,
+					<Button key='close' onClick={handleClosePreviewModal}>Close</Button>,
 				]}
 				width={920}
 				destroyOnHidden
 			>
 				{isPreviewLoading ? (
-					<PreviewLoadingWrap>
+					<PreviewLoadingWrap role='status' aria-live='polite'>
 						<Spin size='large' />
-						<PreviewProgressBox>
-							<PreviewStatusText>{previewStatusText}</PreviewStatusText>
-							<Progress
-								percent={previewProgress}
-								status={previewProgress >= 100 ? "success" : "active"}
-								showInfo
-							/>
-						</PreviewProgressBox>
+						<PreviewStatusText>{previewModal.message}</PreviewStatusText>
 					</PreviewLoadingWrap>
 				) : previewImages.length === 0 ? (
-					<PersonalizationHint>
-						No preview images were returned. Please try a different variant or
-						design.
-					</PersonalizationHint>
+					<PreviewFallback>
+						<PreviewStatusText role='status'>
+							{isPrintifyPreview ? "Printify mockups are unavailable right now." : "We couldn’t render this preview. Please try again."}
+						</PreviewStatusText>
+						{isPrintifyPreview && (
+							<Button onClick={() => {
+								handleClosePreviewModal();
+								void handlePreviewDesign("local");
+							}}>View local preview</Button>
+						)}
+					</PreviewFallback>
 				) : (
+				<>
+					{isLocalPreviewFallback && (
+						<PreviewStatusText role='status'>Printify mockups are unavailable right now. Showing your local preview.</PreviewStatusText>
+					)}
 					<PreviewImagesGrid>
 						{previewImages.map((imageUrl, index) => (
-							<PreviewImageCard key={`${imageUrl}-${index}`}>
-								<img src={imageUrl} alt={`Design preview ${index + 1}`} />
+							<PreviewImageCard key={imageUrl}>
+								<img
+									src={imageUrl}
+									alt={isPrintifyPreview && !isLocalPreviewFallback ? `Printify mockup ${index + 1} of your gift` : "Local preview of your gift"}
+									referrerPolicy='no-referrer'
+									onError={() => setPreviewModal((modal) => modal?.request === previewModal.request
+										? { ...modal, images: modal.images.filter((url) => url !== imageUrl) }
+										: modal)}
+								/>
 							</PreviewImageCard>
 						))}
 					</PreviewImagesGrid>
+				</>
 				)}
 			</Modal>
 
@@ -8409,18 +4733,14 @@ export default function CustomizeSelectedProduct() {
 					style={printAreaFrame}
 				>
 					{elements.map((el) => (
-						<Rnd
+						<div
 							key={el.id}
-							bounds='#bare-print-area'
-							position={{ x: el.x, y: el.y }}
-							size={{ width: el.width, height: el.height }}
-							onDragStop={(e, data) => handleRndDragStop(e, data, el.id)}
-							onResizeStop={(e, dir, ref, delta, pos) =>
-								handleRndResizeStop(e, dir, ref, delta, pos, el.id)
-							}
-							cancel='.text-toolbar, .image-toolbar, .text-toolbar *, .image-toolbar *'
 							style={{
 								position: "absolute",
+								left: el.x,
+								top: el.y,
+								width: el.width,
+								height: el.height,
 							}}
 						>
 							<div
@@ -8458,7 +4778,7 @@ export default function CustomizeSelectedProduct() {
 									/>
 								)}
 							</div>
-						</Rnd>
+						</div>
 					))}
 				</BarePrintArea>
 			</BareDesignOverlay>
@@ -8478,6 +4798,27 @@ export default function CustomizeSelectedProduct() {
 	 */
 	function renderDesignElements() {
 		return elements.map((el) => {
+			if (el.type === "text" && !selectedElementId && !inlineEditId) {
+				return (
+					<div
+						key={el.id}
+						style={{ position: "absolute", left: el.x, top: el.y, width: el.width, height: el.height }}
+						onClick={() => {
+							if (advancedEditMode || isMobile) handleElementClick(el);
+						}}
+						onDoubleClick={(event) => {
+							event.stopPropagation();
+							handleAdvancedModeChange(true);
+							handleTextDoubleClick(el);
+						}}
+						onTouchEnd={() => handleTextTouchEnd(el)}
+					>
+						<div style={{ ...buildTextElementStyle(el), transform: `rotate(${el.rotation || 0}deg)` }}>
+							{renderTextElementContent(el)}
+						</div>
+					</div>
+				);
+			}
 			const isSelected = el.id === selectedElementId;
 			const dragEnabled =
 				!forceDragRelease && (advancedEditMode || isMobile || el.type === "image");
@@ -8935,7 +5276,7 @@ export default function CustomizeSelectedProduct() {
 										title='Border Radius'
 									/>
 									<RemoveBgButton onClick={() => handleRemoveBgToggle(el.id)}>
-										{el.bgRemoved ? "Default" : "Remove BG"}
+										{el.bgRemoved ? "Restore original" : "Remove background"}
 									</RemoveBgButton>
 									<DeleteIcon
 										onClick={() => deleteSelectedElement(el.id)}
@@ -8967,28 +5308,13 @@ export default function CustomizeSelectedProduct() {
  * ------------------------------------------------------------------------
  */
 const CustomizeWrapper = styled.section`
-	padding: 40px;
-	min-height: 85vh;
-	background-color: var(--background-light);
-	overflow-x: hidden;
-
-	@media (max-width: 800px) {
-		padding: 16px 14px 20px !important;
-		margin: 0 !important;
-		width: 100%;
-		max-width: 100vw;
-
-		.ant-row {
-			margin-left: 0 !important;
-			margin-right: 0 !important;
-		}
-
-		.ant-col {
-			max-width: 100%;
-			padding-left: 0 !important;
-			padding-right: 0 !important;
-		}
-	}
+	min-height: 75vh;
+	padding: clamp(15px, 3.4vw, 56px) clamp(12px, 4vw, 62px) 42px;
+	background:
+		radial-gradient(ellipse at 12% 3%, #fffdf4, transparent 52%),
+		radial-gradient(ellipse at 88% 8%, #edf1e8, transparent 48%),
+		linear-gradient(150deg, #f7f7ef, #fcfcf7 68%);
+	overflow-x: clip;
 `;
 
 const StyledSlider = styled(Slider)`
@@ -9047,7 +5373,18 @@ const StyledSlider = styled(Slider)`
 	}
 
 	.slick-dots {
-		bottom: -30px;
+		position: static;
+		padding: 4px 0 0;
+		min-height: 32px;
+	}
+
+	.slick-dots li {
+		margin-inline: 5px;
+	}
+
+	.slick-dots button:focus-visible {
+		outline: 2px solid #614734;
+		outline-offset: 2px;
 	}
 
 	@media (max-width: 800px) {
@@ -9084,9 +5421,10 @@ const StyledSlider = styled(Slider)`
 const DesignOverlay = styled.div`
 	position: relative;
 	margin: 0 auto;
-	width: 90%;
+	width: 100%;
 	max-width: 800px;
-	height: 700px;
+	aspect-ratio: 8 / 7;
+	border-radius: 16px;
 	background-color: #ffffff;
 	overflow: hidden;
 
@@ -9095,10 +5433,7 @@ const DesignOverlay = styled.div`
 		max-width: 100%;
 		height: auto;
 		overflow: visible;
-		aspect-ratio: 800 / 700;
-		border-radius: 18px;
-		border: 1px solid #ece0d6;
-		box-shadow: 0 14px 28px rgba(0, 0, 0, 0.08);
+		border-radius: 12px;
 		touch-action: pan-y;
 	}
 `;
@@ -9111,7 +5446,7 @@ const PrintArea = styled.div`
 	height: 75%;
 	pointer-events: auto;
 	z-index: 1;
-	touch-action: none;
+	touch-action: ${({ $editing }) => $editing ? "none" : "pan-y pinch-zoom"};
 `;
 
 const DottedOverlay = styled.div`
@@ -9189,71 +5524,6 @@ const SlideImageWrapper = styled.div`
 		img {
 			width: 100%;
 			max-width: 100%;
-		}
-	}
-`;
-
-const MobileToolbarWrapper = styled.div`
-	display: flex;
-	flex-direction: column;
-	gap: 12px;
-	box-sizing: border-box;
-	width: 100%;
-	max-width: 100%;
-	padding: 14px;
-	margin: 4px 0 14px;
-	background: linear-gradient(180deg, #fffaf6 0%, #ffffff 100%);
-	border: 1px solid #ece0d6;
-	border-radius: 16px;
-	box-shadow: 0 10px 24px rgba(0, 0, 0, 0.06);
-`;
-
-const MobileLeftCorner = styled.div`
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-
-	> .ant-select {
-		margin-bottom: 0 !important;
-	}
-`;
-
-const FloatingActions = styled.div`
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 10px;
-	width: 100%;
-
-	> button {
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		width: 100%;
-		min-width: 0;
-		min-height: 44px;
-		margin: 0 !important;
-		padding-inline: 8px;
-		font-size: 0.92rem;
-		overflow: hidden;
-	}
-
-	> button > span:not(.anticon) {
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-
-	> button:last-of-type {
-		grid-column: 1 / -1;
-	}
-
-	@media (max-width: 360px) {
-		grid-template-columns: 1fr;
-
-		> button:last-of-type {
-			grid-column: auto;
 		}
 	}
 `;
@@ -9336,55 +5606,6 @@ const MobileColorField = styled.label`
 	}
 `;
 
-const MobileBottomPanel = styled.div`
-	margin-top: 2rem;
-`;
-
-const MobileQuickPersonalizationPanel = styled.div`
-	margin: 0 0 16px;
-	padding: 10px;
-	background: #fff;
-	border: 1px solid #ece0d6;
-	border-radius: 12px;
-	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.06);
-`;
-
-const MobileQuickPersonalizationGrid = styled.div`
-	display: grid;
-	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-	gap: 8px;
-
-	@media (max-width: 360px) {
-		grid-template-columns: 1fr;
-	}
-`;
-
-const PrintSurfacePanel = styled.div`
-	display: flex;
-	flex-direction: column;
-	gap: 10px;
-	margin: 0 0 16px;
-	padding: 14px 16px;
-	background: linear-gradient(180deg, #fffaf6 0%, #ffffff 100%);
-	border: 1px solid #ece0d6;
-	border-radius: 14px;
-	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.05);
-`;
-
-const PrintSurfaceLabel = styled.div`
-	font-size: 0.95rem;
-	font-weight: 700;
-	letter-spacing: 0.01em;
-	color: var(--text-color-dark);
-`;
-
-const PrintSurfaceHint = styled.p`
-	margin: 0;
-	font-size: 0.88rem;
-	line-height: 1.5;
-	color: rgba(66, 52, 39, 0.82);
-`;
-
 const PrintSurfaceButtons = styled.div`
 	display: flex;
 	flex-wrap: wrap;
@@ -9392,15 +5613,16 @@ const PrintSurfaceButtons = styled.div`
 `;
 
 const PrintSurfaceButton = styled.button`
-	border: 1px solid ${({ $active }) => ($active ? "#9c8466" : "#e6d7ca")};
+	border: 1px solid ${({ $active }) => ($active ? "#80937d" : "#e1e6dc")};
 	background: ${({ $active }) =>
 		$active
-			? "linear-gradient(135deg, #b79d7b 0%, #9c8466 100%)"
-			: "linear-gradient(180deg, #ffffff 0%, #fff8f1 100%)"};
-	color: ${({ $active }) => ($active ? "#ffffff" : "var(--text-color-dark)")};
+			? "linear-gradient(135deg, #eaf1e6, #dde9da)"
+			: "linear-gradient(180deg, #ffffff, #fcfcf7)"};
+	color: #354735;
 	font-size: 0.92rem;
 	font-weight: 700;
 	line-height: 1;
+	min-height: 44px;
 	padding: 10px 14px;
 	border-radius: 999px;
 	cursor: pointer;
@@ -9411,158 +5633,31 @@ const PrintSurfaceButton = styled.button`
 		background 0.18s ease;
 	box-shadow: ${({ $active }) =>
 		$active
-			? "0 10px 20px rgba(156, 132, 102, 0.24)"
+			? "0 5px 14px rgba(88, 118, 91, 0.16)"
 			: "0 4px 12px rgba(0, 0, 0, 0.05)"};
 
 	&:hover {
 		transform: translateY(-1px);
-		border-color: #b79d7b;
+		border-color: #8c9f88;
 	}
 
 	&:focus-visible {
-		outline: 2px solid rgba(183, 157, 123, 0.35);
+		outline: 2px solid #547254;
 		outline-offset: 2px;
 	}
 `;
 
-const DesktopActionBar = styled.div`
-	display: flex;
-	gap: 10px;
-	margin: 0 0 16px;
-	padding: 10px;
-	position: static;
-	top: auto;
-	z-index: 1;
-	background: #fff;
-	border: 1px solid #ece0d6;
-	border-radius: 12px;
-	box-shadow: 0 8px 20px rgba(0, 0, 0, 0.06);
-
-	@media (max-width: 900px) {
-		flex-direction: column;
-	}
-`;
-
 const PreviewDesignButton = styled(Button)`
-	&& {
-		position: relative;
-		overflow: hidden;
-		transform-origin: center;
-		border-color: ${({ $isLoading }) =>
-			$isLoading ? "#d9d9d9" : "#d8bda7"};
-		color: ${({ $isLoading }) =>
-			$isLoading ? "rgba(0, 0, 0, 0.55)" : "#3f342f"};
-		background: ${({ $isLoading }) =>
-			$isLoading
-				? "#ffffff"
-				: "linear-gradient(180deg, #ffffff 0%, #fff8f2 100%)"};
-		box-shadow: ${({ $isLoading }) =>
-			$isLoading ? "none" : "0 7px 18px rgba(143, 81, 56, 0.14)"};
-		transition:
-			border-color 0.2s ease,
-			background 0.2s ease,
-			box-shadow 0.2s ease,
-			color 0.2s ease,
-			transform 0.2s ease;
+	&&.ant-btn:not(:disabled) {
+		border-color: var(--serene-border, #bcaa94);
+		color: var(--serene-ink, #4a3526);
+		background: var(--serene-card, linear-gradient(135deg, #fffdfa, #f7ebdc));
+		font-weight: 700;
 	}
-
-	&& .anticon {
-		color: ${({ $isLoading }) =>
-			$isLoading ? "rgba(0, 0, 0, 0.45)" : "#8f5138"};
-	}
-
-	&&:not(:disabled):not(.ant-btn-disabled) {
-		animation: previewDesignHeartbeat 3.2s ease-in-out infinite;
-	}
-
-	&&:not(:disabled):not(.ant-btn-disabled):hover,
-	&&:not(:disabled):not(.ant-btn-disabled):focus-visible {
-		border-color: #a86c4f;
-		color: #2f261f;
-		background: linear-gradient(180deg, #fffdf9 0%, #fff1e6 100%);
-		box-shadow: 0 10px 24px rgba(143, 81, 56, 0.22);
-		transform: translateY(-1px);
-	}
-
-	&&:not(:disabled):not(.ant-btn-disabled)::after {
-		content: "";
-		position: absolute;
-		inset: 1px;
-		border-radius: inherit;
-		pointer-events: none;
-		background: radial-gradient(
-			circle at 50% 50%,
-			rgba(196, 125, 85, 0.18),
-			rgba(196, 125, 85, 0) 58%
-		);
-		opacity: 0;
-		animation: previewDesignGlow 3.2s ease-in-out infinite;
-	}
-
-	@media (prefers-reduced-motion: reduce) {
-		&&:not(:disabled):not(.ant-btn-disabled),
-		&&:not(:disabled):not(.ant-btn-disabled)::after {
-			animation: none;
-		}
-	}
-
-	@keyframes previewDesignHeartbeat {
-		0%,
-		58%,
-		100% {
-			transform: scale(1);
-			box-shadow: 0 7px 18px rgba(143, 81, 56, 0.14);
-		}
-		8% {
-			transform: scale(1.026);
-			border-color: #bc7d5b;
-			box-shadow: 0 12px 28px rgba(143, 81, 56, 0.24);
-		}
-		15% {
-			transform: scale(0.995);
-			box-shadow: 0 7px 18px rgba(143, 81, 56, 0.14);
-		}
-		24% {
-			transform: scale(1.016);
-			box-shadow: 0 10px 22px rgba(143, 81, 56, 0.19);
-		}
-		34% {
-			transform: scale(1);
-			box-shadow: 0 7px 18px rgba(143, 81, 56, 0.14);
-		}
-	}
-
-	@keyframes previewDesignGlow {
-		0%,
-		58%,
-		100% {
-			opacity: 0;
-		}
-		8%,
-		24% {
-			opacity: 1;
-		}
-		34% {
-			opacity: 0;
-		}
-	}
-`;
-
-const MobileStickyActions = styled.div`
-	position: sticky;
-	bottom: 8px;
-	display: grid;
-	grid-template-columns: 1fr 1fr;
-	gap: 8px;
-	background: #fff;
-	border: 1px solid #ece0d6;
-	border-radius: 12px;
-	padding: 10px;
-	box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-	z-index: 20;
-
-	@media (max-width: 380px) {
-		grid-template-columns: 1fr;
+	&&.ant-btn:not(:disabled):hover {
+		border-color: #795b42;
+		color: #39271c;
+		background: #fff8ee;
 	}
 `;
 
@@ -9657,63 +5752,6 @@ const FontFamilySelect = styled(Select)`
 	}
 `;
 
-const CustomizePanel = styled.div`
-	background: #fff;
-	padding: 16px;
-	margin-bottom: 16px;
-	border-radius: 8px;
-	box-shadow: var(--box-shadow-light);
-`;
-
-const PersonalizationPanel = styled.div`
-	background: linear-gradient(180deg, #fffaf5 0%, #fff 100%);
-	padding: 16px;
-	margin-bottom: 16px;
-	border-radius: 8px;
-	border: 1px solid #f2e4d9;
-	box-shadow: var(--box-shadow-light);
-`;
-
-const PersonalizationHint = styled.p`
-	margin: 10px 0;
-	font-size: 0.9rem;
-	color: var(--text-color-secondary);
-`;
-
-const PresetPreviewBox = styled.div`
-	margin-top: 10px;
-	padding: 12px;
-	border-radius: 12px;
-	background: linear-gradient(160deg, #fff9f3 0%, #ffffff 100%);
-	border: 1px solid #eadbcc;
-	box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.75);
-`;
-
-const PresetPreviewText = styled.div`
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 10px;
-	padding: 11px 15px;
-	line-height: 1.25;
-	text-wrap: balance;
-	min-height: 52px;
-	max-width: 100%;
-`;
-
-const PresetIconBubble = styled.span`
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	width: 30px;
-	min-width: 30px;
-	height: 30px;
-	border-radius: 999px;
-	border: 1px solid rgba(0, 0, 0, 0.14);
-	font-size: 1rem;
-	font-weight: 700;
-`;
-
 const UploadZone = styled.div`
 	width: 100%;
 	padding: 16px;
@@ -9726,20 +5764,6 @@ const UploadZone = styled.div`
 	&:hover {
 		background-color: var(--neutral-light2, #e2e6f0);
 	}
-`;
-
-const ProductTitle = styled(Title)`
-	&& {
-		margin-bottom: 8px;
-		font-weight: 600;
-		color: var(--text-color-dark);
-	}
-`;
-
-const ProductDescription = styled.p`
-	margin-bottom: 16px;
-	color: var(--text-color-secondary);
-	line-height: 1.4;
 `;
 
 const InlineEditContainer = styled.div`
@@ -10001,25 +6025,28 @@ const PreviewLoadingWrap = styled.div`
 	justify-content: center;
 `;
 
-const PreviewProgressBox = styled.div`
-	width: min(420px, 90%);
+const PreviewFallback = styled.div`
+	display: grid;
+	justify-items: center;
+	gap: 8px;
+	padding: 16px 0;
 `;
 
 const PreviewStatusText = styled.p`
 	margin: 0 0 8px;
 	font-size: 0.95rem;
-	color: var(--text-color-secondary);
+	color: var(--serene-muted);
 	text-align: center;
 `;
 
 const PreviewImagesGrid = styled.div`
 	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+	grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
 	gap: 12px;
 `;
 
 const PreviewImageCard = styled.div`
-	border: 1px solid #ebe0d4;
+	border: 1px solid var(--serene-border, #ebe0d4);
 	border-radius: 12px;
 	overflow: hidden;
 	background: #fff;

@@ -1,3 +1,4 @@
+import { trackCommerceItemSelection, useCommerceItemList } from "@/lib/commerce-views";
 import React, { useMemo, useCallback, useState } from "react";
 import styled from "styled-components";
 import Slider from "react-slick";
@@ -5,48 +6,14 @@ import { ShoppingCartOutlined } from "@ant-design/icons";
 import { useCartContext } from "../../cart_context";
 import { readProduct, gettingSpecificProducts } from "../../apiCore";
 import { useHistory } from "react-router-dom";
-import { isAuthenticated } from "../../auth";
 import SlickBaseStyles from "../../components/SlickBaseStyles";
 import OptimizedImage from "../../components/OptimizedImage";
 import { resolveImageSources } from "../../utils/image";
 
 const MAX_PRODUCTS = 30;
 
-const emitGaEvent = (payload = {}) => {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-};
-
-const emitFbTrack = (eventName, payload = {}, options = {}) => {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-};
-
-const postFacebookConversion = async (payload = {}) => {
-	try {
-		await fetch(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-};
-
 const ZFeaturedProducts = ({ featuredProducts }) => {
 	const { openSidebar2, addToCart } = useCartContext();
-	const auth = isAuthenticated() || {};
-	const user = auth.user || null;
 	const history = useHistory();
 
 	// -----------------------------------------------
@@ -54,6 +21,7 @@ const ZFeaturedProducts = ({ featuredProducts }) => {
 	// -----------------------------------------------
 	// Start with however many featuredProducts come from context (often 5).
 	const [featuredList, setFeaturedList] = useState(featuredProducts || []);
+	const commerceListRef = useCommerceItemList(featuredList, "featured_products", "Featured Products");
 	// Keep track of how many we've loaded so far:
 	const [skip, setSkip] = useState(featuredList.length);
 	// Prevent multiple simultaneous fetches
@@ -174,59 +142,6 @@ const ZFeaturedProducts = ({ featuredProducts }) => {
 				history.push(`/custom-gifts/${product._id}`);
 				return;
 			}
-			void emitGaEvent({
-				category: "Add To The Cart Featured Products",
-				action: "User Added Featured Product To The Cart",
-				label: `User added ${product.productName} to the cart from Featured Products`,
-			});
-			const eventId = `AddToCart-${product._id}-${Date.now()}`; // must match client if deduplicating
-
-			void emitFbTrack("AddToCart", {
-				content_name: product.productName,
-				content_ids: [product._id],
-				content_type: "product",
-				currency: "USD",
-				value: product.priceAfterDiscount || product.price,
-				contents: [
-					{
-						id: product._id,
-						quantity: 1,
-					},
-				],
-				// If you want deduplication, pass an eventID:
-				eventID: `AddToCart-${product._id}-${Date.now()}`,
-			});
-
-			// (B) Trigger server-side Conversions API:
-			try {
-				await postFacebookConversion({
-					eventName: "AddToCart",
-					eventId,
-					email: user && user.email ? user.email : null,
-					phone: user && user.phone ? user.phone : null,
-					currency: "USD",
-					value: product.priceAfterDiscount || product.price,
-					contentIds: [product._id],
-					userAgent: window.navigator.userAgent,
-					clientIpAddress: null,
-				});
-			} catch (apiError) {
-				console.error("Server-side AddToCart event error", apiError);
-			}
-
-			// (C) Google Analytics Event (already in your code)
-			void emitGaEvent({
-				category: "Add To The Cart Featured Products",
-				action: "User Added Featured Product To The Cart",
-				label: `User added ${product.productName} to the cart from Featured Products`,
-			});
-
-			// (D) The rest of your logic
-			if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
-				history.push(`/custom-gifts/${product._id}`);
-				return;
-			}
-
 			try {
 				const data3 = await readProduct(product._id);
 				if (data3 && !data3.error) {
@@ -237,54 +152,23 @@ const ZFeaturedProducts = ({ featuredProducts }) => {
 				console.error(error);
 			}
 		},
-		[history, openSidebar2, addToCart, user]
+		[history, openSidebar2, addToCart]
 	);
 
-	const navigateToProduct = useCallback(
-		(product) => {
-			if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
-				history.push(`/custom-gifts/${product._id}`);
-				return;
-			}
-			void emitGaEvent({
-				category: "Featured Product Clicked",
-				action: "Featured Product Clicked",
-				label: `User Navigated to ${product.productName} single page`,
-			});
-
-			const eventId = `Lead-FeaturedProducts-${product._id}-${Date.now()}`;
-
-			void emitFbTrack("Lead", {
-				content_name: `User Navigated to ${product.productName} single page`,
-				click_type: "Featured Product Clicked",
-				// You can add more parameters if you want
-				// e.g. currency: "USD", value: 0
-			});
-
-			postFacebookConversion({
-				eventName: "Lead",
-				eventId,
-				email: user?.email || "Unknown",
-				phone: user?.phone || "Unknown",
-				currency: "USD",
-				value: 0,
-				contentIds: [product._id],
-				userAgent: window.navigator.userAgent,
-			}).catch(() => {});
-
-			history.push(
-				`/single-product/${product.slug}/${product.category.categorySlug}/${product._id}`
-			);
-		},
-		// eslint-disable-next-line
-		[history]
-	);
+	const navigateToProduct = useCallback((product, index) => {
+		trackCommerceItemSelection(product, "featured_products", "Featured Products", { index });
+		if (product.isPrintifyProduct && product.printifyProductDetails?.POD) {
+			history.push("/custom-gifts/" + product._id);
+			return;
+		}
+		history.push("/single-product/" + product.slug + "/" + product.category.categorySlug + "/" + product._id);
+	}, [history]);
 
 	// -----------------------------------------------
 	// 5) Render
 	// -----------------------------------------------
 	return (
-		<Container>
+		<Container ref={commerceListRef}>
 			<SlickBaseStyles />
 			<ZFeaturedProductsWrapper>
 				<h2>Featured Products</h2>
@@ -327,7 +211,7 @@ const ZFeaturedProducts = ({ featuredProducts }) => {
 
 						return (
 							<div key={i} className='slide'>
-								<ProductCard onClick={() => navigateToProduct(product)}>
+								<ProductCard onClick={() => navigateToProduct(product, i)}>
 									<ImageContainer>
 											{/* Discount badge if applicable */}
 											{discountPercentage > 0 && (
@@ -409,7 +293,7 @@ export default ZFeaturedProducts;
 
 /* =================== STYLES =================== */
 const Container = styled.div`
-	background: var(--neutral-light2);
+	background: var(--serene-surface);
 	padding: 10px;
 	border-radius: 5px;
 	margin-top: 50px;
@@ -467,7 +351,7 @@ const ProductCard = styled.article`
 	text-transform: capitalize;
 	max-height: 400px;
 	min-height: 400px;
-	background: #fff;
+	background: var(--serene-card);
 	display: flex;
 	flex-direction: column;
 	cursor: pointer;

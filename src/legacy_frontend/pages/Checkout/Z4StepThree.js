@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import styled, { keyframes } from "styled-components";
 import { FaTrashAlt } from "react-icons/fa";
 import { useHistory } from "react-router-dom";
@@ -6,11 +6,6 @@ import { Checkbox, Modal } from "antd";
 import { toast } from "react-toastify";
 import PayPalCheckout from "./PayPalCheckout";
 import { signup, signin, authenticate, isAuthenticated } from "../../auth";
-import {
-	trackCheckoutInitiated,
-	trackPaymentInfoAdded,
-	trackPurchaseCompleted,
-} from "./checkoutAnalytics";
 import { clearCheckoutDraft } from "./checkoutState";
 
 const Z4StepThree = ({
@@ -33,8 +28,6 @@ const Z4StepThree = ({
 }) => {
 	const [isModalVisible, setIsModalVisible] = useState(false);
 	const [isTermsAccepted, setIsTermsAccepted] = useState(false);
-	const checkoutInitiatedRef = useRef(false);
-	const paymentInfoTrackedRef = useRef(false);
 
 	const history = useHistory();
 	const [authInfo, setAuthInfo] = useState(isAuthenticated() || {});
@@ -102,8 +95,8 @@ const Z4StepThree = ({
 			shipDate: new Date(),
 			orderCreationDate: new Date(),
 			sendSMS: true,
-			freeShipping: false,
-			shippingFees: shipmentChosen?.shippingPrice || 10,
+			freeShipping: shipmentChosen?.shippingPrice === 0,
+			shippingFees: shipmentChosen?.shippingPrice ?? 0,
 			paymentStatus: "Pending",
 			paymentProvider: "PayPal",
 			orderComment: comments,
@@ -149,23 +142,6 @@ const Z4StepThree = ({
 		}
 		return clone;
 	}, [orderData]);
-
-	useEffect(() => {
-		if (!isModalVisible || checkoutInitiatedRef.current) return;
-		checkoutInitiatedRef.current = true;
-		trackCheckoutInitiated({
-			cart,
-			value: checkoutValue,
-			email: customerDetails.email,
-			phone: customerDetails.phone,
-		});
-	}, [
-		cart,
-		checkoutValue,
-		customerDetails.email,
-		customerDetails.phone,
-		isModalVisible,
-	]);
 
 	const handleProceedToCheckout = async () => {
 		if (
@@ -245,30 +221,21 @@ const Z4StepThree = ({
 		}
 	};
 
-	const handleTermsChange = async (event) => {
-		const accepted = event.target.checked;
-		setIsTermsAccepted(accepted);
-
-		if (accepted && !paymentInfoTrackedRef.current) {
-			paymentInfoTrackedRef.current = true;
-			await trackPaymentInfoAdded({
-				cart,
-				value: checkoutValue,
-				email: customerDetails.email,
-				phone: customerDetails.phone,
-				paymentType: "PayPal",
-			});
-		}
+	const handleTermsChange = (event) => {
+		setIsTermsAccepted(event.target.checked);
 	};
 
-	const handlePaymentSuccess = useCallback(async (paidOrder) => {
-		await trackPurchaseCompleted({
-			order: paidOrder || cleanOrderData,
-			email: customerDetails.email,
-			phone: customerDetails.phone,
-		});
+	const handlePaymentSuccess = useCallback((paidOrder) => {
+		try {
+			if (paidOrder?.invoiceNumber) {
+				// Preserve the dashboard's existing cart handling.
+				localStorage.setItem(`purchase-fired-${paidOrder.invoiceNumber}`, "true");
+			}
+		} catch {
+			// Checkout also works when browser storage is unavailable.
+		}
 		clearCheckoutDraft();
-	}, [cleanOrderData, customerDetails.email, customerDetails.phone]);
+	}, []);
 
 	const handlePaymentError = useCallback((msg) => {
 		toast.error(msg);
@@ -311,7 +278,7 @@ const Z4StepThree = ({
 							<strong>Zipcode:</strong> {zipcode}
 						</ReviewItem>
 						<ReviewItem>
-							<strong>Shipping Price:</strong> ${shipmentChosen?.shippingPrice}
+							<strong>{shipmentChosen?.carrierName || "Shipping"}:</strong> ${Number(shipmentChosen?.shippingPrice ?? 0).toFixed(2)}
 						</ReviewItem>
 					</ReviewDetails>
 

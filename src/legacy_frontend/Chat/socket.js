@@ -1,19 +1,12 @@
 // socket.js (frontend)
 import io from "socket.io-client";
-import { API_ORIGIN } from "../../lib/config";
 
 let socket;
 let lastConnectErrorMessage = "";
 
-function getSocketUrl() {
-  const normalizedApiOrigin = `${API_ORIGIN || ""}`.replace(/\/+$/, "");
-  if (!normalizedApiOrigin) return undefined;
-  return normalizedApiOrigin;
-}
-
 export const getSocket = () => {
   if (!socket) {
-    socket = io(getSocketUrl(), {
+    socket = io({
       transports: ["polling", "websocket"],
       upgrade: true,
       reconnectionAttempts: 5,

@@ -3,6 +3,9 @@ import styled from "styled-components";
 import { Suspense, lazy, useMemo } from "react";
 import { useHistory } from "react-router-dom";
 import { Collapse } from "antd";
+import { buildCommerceItem } from "@/lib/commerce-item";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
+import { useCommerceItemView } from "@/lib/commerce-views";
 import { useCartContext } from "../../cart_context";
 import { toast } from "react-toastify";
 import DisplayImages from "./DisplayImages"; // Adjust the path as necessary
@@ -16,6 +19,7 @@ import { like, unlike, userlike, userunlike } from "../../apiCore"; // Import AP
 import { Helmet } from "react-helmet-async";
 import { resolveImageUrl } from "../../utils/image";
 import DeferredRender from "../../components/DeferredRender";
+import { useLegacyRouteBootstrap } from "../../bootstrap/LegacyRouteBootstrapContext";
 import {
 	escapeJsonString,
 	useLegacySeoEnabled,
@@ -32,43 +36,14 @@ const truncateMetaDescription = (text, limit = 155) => {
 	return `${normalized.slice(0, limit - 3).trim()}...`;
 };
 
-function emitGaEvent(payload = {}) {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-}
-
-function emitFbTrack(eventName, payload = {}, options = {}) {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-}
-
-async function postFacebookConversion(payload = {}) {
-	try {
-		await fetch(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-}
-
 const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 	const { addToCart, openSidebar2 } = useCartContext();
 	const [modalVisible3, setModalVisible3] = useState(false);
 	const [likes, setLikes] = useState(0);
 	const history = useHistory();
 	const legacySeoEnabled = useLegacySeoEnabled();
+	const route = useLegacyRouteBootstrap();
+	const glass = route?.product?._id === product._id && route?.glass;
 
 	const auth = isAuthenticated() || {};
 	const token = auth.token || "";
@@ -97,6 +72,9 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 		setLikee(isProductLiked);
 		setLikes(product.likes.length);
 	}, [product.likes, setLikee, user?._id]);
+
+	const commerceItem = useMemo(() => buildCommerceItem(product), [product]);
+	useCommerceItemView(commerceItem);
 
 	const handleAddToCart = () => {
 		addToCart(product._id, null, 1, product);
@@ -129,6 +107,10 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 				// Sync state with backend response
 				setLikee(!likee);
 				setLikes(data.likes.length);
+				if (commerceItem) void trackCommerceEvent({
+					name: likee ? "remove_from_wishlist" : "add_to_wishlist",
+					items: [commerceItem], value: commerceItem.price,
+				});
 
 				setTimeout(function () {
 					window.location.reload(false);
@@ -186,6 +168,16 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 	};
 
 	const metaDescription = truncateMetaDescription(plainDescription);
+	const cartButton = (
+		<ActionButton
+			disabled={isOutOfStock}
+			onClick={handleAddToCart}
+			color='var(--primary-color-darker)'
+		>
+			<ShoppingCartOutlined />{" "}
+			{isOutOfStock ? "Out Of Stock" : "Add to Cart"}
+		</ActionButton>
+	);
 
 	return (
 		<div>
@@ -370,13 +362,25 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 					/>
 				</Suspense>
 			) : null}
-			<SingleProductWrapper>
+			<SingleProductWrapper $glass={Boolean(glass)}>
 				<ProductImagesWrapper>
-					<DisplayImages images={chosenImages} />
+					<DisplayImages images={chosenImages} name={glass ? route.title : product.productName} />
 				</ProductImagesWrapper>
 				<ProductDetailsWrapper>
-					<ProductTitle>{product.productName}</ProductTitle>
+					<ProductTitle>{glass ? route.title : product.productName}</ProductTitle>
 					<ProductPrice>{priceDisplay()}</ProductPrice>
+					{glass && (
+						<GlassPurchase>
+							{!isOutOfStock && (
+								<p>
+									<strong>{Number(product.quantity) === 1 ? "1 in stock" : "In stock"}</strong>
+									{glass.shipping && <span>{glass.shipping}</span>}
+								</p>
+							)}
+							{cartButton}
+							<a href="/glass">Browse more glass</a>
+						</GlassPurchase>
+					)}
 					{product.color && (
 						<ProductAttribute>
 							<strong>Color:</strong>{" "}
@@ -404,9 +408,11 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 									label: "Product Description",
 									children: (
 										<>
-											<ProductDescription
+											{glass?.description ? (
+												<ProductDescription>{glass.description}</ProductDescription>
+											) : <ProductDescription
 												dangerouslySetInnerHTML={{ __html: description }}
-											/>
+											/>}
 											<StyledGeoDataList>
 												{product.geodata && product.geodata.length && (
 													<li>Length: {product.geodata.length} in</li>
@@ -433,47 +439,7 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 						</SubSKU>
 					)}
 					<ButtonContainer>
-						<ActionButton
-							disabled={isOutOfStock}
-							onClick={() => {
-								handleAddToCart();
-								emitGaEvent({
-									category: "SingleProduct Add To Cart",
-									action: "User Added To The Cart From Single Product",
-								});
-
-								emitFbTrack("AddToCart", {
-									content_name: product.productName,
-									content_ids: [product._id],
-									content_type: "product",
-									currency: "USD",
-									value: product.priceAfterDiscount || product.price,
-									contents: [
-										{
-											id: product._id,
-											quantity: 1,
-										},
-									],
-								});
-
-								const eventId = `AddToCart-SingleProduct-${product?._id}-${Date.now()}`;
-
-								void postFacebookConversion({
-									eventName: "AddToCart",
-									eventId,
-									email: user?.email || "Unknown",
-									phone: user?.phone || "Unknown",
-									currency: "USD",
-									value: product?.priceAfterDiscount || product?.price,
-									contentIds: [product?._id],
-									userAgent: window.navigator.userAgent,
-								});
-							}}
-							color='var(--primary-color-darker)'
-						>
-							<ShoppingCartOutlined />{" "}
-							{isOutOfStock ? "Out Of Stock" : "Add to Cart"}
-						</ActionButton>
+						{!glass && cartButton}
 						<ActionButton
 							onClick={handleAddToWishlist}
 							color={
@@ -525,6 +491,50 @@ const SingleProductWrapper = styled.div`
 	border-radius: 10px;
 	box-shadow: var(--box-shadow-light);
 	overflow-y: auto;
+	${(props) => props.$glass && `
+		width: min(1300px, 100%);
+		margin: 0 auto;
+		h1, h2 { margin: 0; }
+		@media (max-width: 768px) {
+			--product-photo-height: clamp(220px, min(85vw, 40svh), 380px);
+			padding: 12px 16px;
+		}
+	`}
+`;
+
+const GlassPurchase = styled.div`
+	display: grid;
+	gap: 12px;
+	margin-bottom: 8px;
+
+	p {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px 14px;
+		font-size: 0.94rem;
+		margin: 0;
+		color: var(--serene-muted);
+	}
+	strong { color: var(--serene-focus); }
+	button {
+		min-height: 50px;
+		max-width: none;
+		background: var(--serene-emphasis);
+		color: var(--serene-on-dark);
+		font-weight: 700;
+		gap: 8px;
+		border-radius: 8px;
+	}
+	button:disabled {
+		background: var(--serene-muted);
+		cursor: not-allowed;
+	}
+	a {
+		justify-self: start;
+		color: var(--serene-focus);
+		text-decoration: underline;
+		text-underline-offset: 3px;
+	}
 `;
 
 const ProductImagesWrapper = styled.div`
@@ -543,12 +553,12 @@ const ProductImagesWrapper = styled.div`
 	@media (max-width: 768px) {
 		flex: 1 1 100%;
 		margin-right: 0;
-		min-width: 300px;
-		min-height: 400px;
+		min-width: 0;
+		min-height: var(--product-photo-height, 400px);
 
 		img {
 			width: 100%;
-			height: 400px; /* Adjust max height as needed for smaller screens */
+			height: var(--product-photo-height, 400px);
 			object-fit: contain; /* Ensure the whole image is displayed without distortion */
 		}
 	}
@@ -556,6 +566,7 @@ const ProductImagesWrapper = styled.div`
 
 const ProductDetailsWrapper = styled.div`
 	flex: 6;
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 10px; /* Ensure even spacing between elements */

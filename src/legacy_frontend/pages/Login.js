@@ -1,15 +1,13 @@
 ﻿/** @format */
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import styled from "styled-components";
 import { authenticate, isAuthenticated, signin } from "../auth";
 import { ToastContainer, toast } from "react-toastify";
 import "react-toastify/dist/ReactToastify.min.css";
 import { Helmet } from "react-helmet-async";
-import ReactPixel from "react-facebook-pixel";
 import { Form, Input, Button, Typography, Row, Col, Card } from "antd";
 import { MailOutlined, PhoneOutlined, LockOutlined } from "@ant-design/icons";
-import ReactGA from "react-ga4";
 
 // 1) Import GoogleLogin & axios
 import { GoogleLogin } from "@react-oauth/google";
@@ -162,18 +160,6 @@ const Login = ({ history }) => {
 			}
 		}
 	};
-
-	// Facebook Pixel
-	useEffect(() => {
-		const options = { autoConfig: true, debug: false };
-		ReactPixel.init(process.env.REACT_APP_FACEBOOK_PIXEL_ID, options);
-		ReactPixel.pageView();
-	}, []);
-
-	// Google Analytics
-	useEffect(() => {
-		ReactGA.send(window.location.pathname + window.location.search);
-	}, []);
 
 	// ----------------------------------------------
 	//  Render form with GoogleLogin button

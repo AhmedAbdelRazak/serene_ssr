@@ -14,9 +14,6 @@ import ContactCustomerServicePage from "./ContactCustomerServicePage";
 import UserWishlist from "./UserWishlist";
 import styled from "styled-components";
 import { Helmet } from "react-helmet-async";
-import ReactGA from "react-ga4";
-import ReactPixel from "react-facebook-pixel";
-import axios from "axios";
 import { useCartContext } from "../cart_context"; //  â† NEW import
 
 const { Sider, Content } = Layout;
@@ -33,8 +30,6 @@ const UserDashboard = () => {
 	const location = useLocation();
 	const { clearCart } = useCartContext(); //  â† NEW hook
 
-	/* stable primitives for deps */
-	const { email: userEmail, phone: userPhone } = user || {};
 
 	/* â”€â”€â”€ Fetch orders & handle forced reload â”€â”€â”€ */
 	useEffect(() => {
@@ -55,7 +50,7 @@ const UserDashboard = () => {
 		}
 	}, [location.search, location.state, user._id, token]);
 
-	/* â”€â”€â”€ Detect firstâ€‘time Paid order â†’ analytics + clear cart â”€â”€â”€ */
+	// Keep the existing cart behavior for paid orders.
 	useEffect(() => {
 		if (!orders.length) return;
 
@@ -68,54 +63,12 @@ const UserDashboard = () => {
 		const key = `purchase-fired-${latestPaid.invoiceNumber}`;
 		if (localStorage.getItem(key)) return; // already processed
 
-		/* --- Google Analytics --- */
-		ReactGA.event({
-			category: "User Successfully Paid",
-			action: "User Successfully Paid",
-			value: Number(latestPaid.totalAmountAfterDiscount),
-		});
-
-		/* --- Facebook Pixel + CAPI --- */
-		const fbEventId = `purchase-${latestPaid.invoiceNumber}`;
-		const allItems = latestPaid.chosenProductQtyWithVariables.concat(
-			latestPaid.productsNoVariable
-		);
-
-		ReactPixel.track(
-			"Purchase",
-			{
-				currency: "USD",
-				value: Number(latestPaid.totalAmountAfterDiscount),
-				contents: allItems.map((p) => ({
-					id: p.productId,
-					quantity: p.ordered_quantity,
-				})),
-				content_type: "product",
-			},
-			{ eventID: fbEventId }
-		);
-
-		axios
-			.post(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-				eventName: "Purchase",
-				eventId: fbEventId,
-				email: userEmail || null,
-				phone: userPhone || null,
-				currency: "USD",
-				value: Number(latestPaid.totalAmountAfterDiscount),
-				contentIds: allItems.map((p) => p.productId),
-				userAgent: window.navigator.userAgent,
-			})
-			.catch(() => {
-				/* silent */
-			});
-
 		/* --- Clear cart once --- */
 		clearCart(); //  â† NEW call
 
 		/* mark as handled */
 		localStorage.setItem(key, "true");
-	}, [orders, userEmail, userPhone, clearCart]);
+	}, [orders, clearCart]);
 
 	/* â”€â”€â”€ sideâ€‘menu handlers â”€â”€â”€ */
 	const toggleCollapse = () => setCollapsed(!collapsed);

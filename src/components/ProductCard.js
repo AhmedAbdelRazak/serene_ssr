@@ -2,10 +2,10 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { trackConversionEvent } from "@/lib/tracking-client";
+import { trackCommerceEvent } from "@/lib/commerce-tracking";
 
 export default function ProductCard({
-	productId,
+	commerceItem,
 	title,
 	priceText,
 	href,
@@ -15,15 +15,7 @@ export default function ProductCard({
 	const safeImage = imageUrl || "/logo512.png";
 
 	const handleClick = () => {
-		trackConversionEvent({
-			eventName: "Lead",
-			contentIds: [productId],
-			value: 0,
-			extra: {
-				content_name: title,
-				click_type: isPod ? "PrintOnDemand Product Clicked" : "Product Clicked",
-			},
-		});
+		if (commerceItem) trackCommerceEvent({ name: "select_item", items: [commerceItem] });
 	};
 
 	return (

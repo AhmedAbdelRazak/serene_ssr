@@ -1,3 +1,4 @@
+import { trackCommerceItemSelection, useCommerceItemList } from "@/lib/commerce-views";
 ﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import styled, { keyframes } from "styled-components";
 import { Suspense, lazy } from "react";
@@ -9,6 +10,7 @@ import {
 	Modal,
 } from "antd";
 import { Link, useHistory, useLocation } from "react-router-dom";
+import { getArchivedPodMockup, POD_CANDLE_PRODUCT_ID } from "@/lib/pod-mockup-archive";
 import {
 	ShoppingCartOutlined,
 	FilterOutlined,
@@ -17,7 +19,6 @@ import {
 import { gettingFilteredProducts, getColors, readProduct } from "../../apiCore";
 import { useCartContext } from "../../cart_context";
 import { useLegacyRouteBootstrap } from "../../bootstrap/LegacyRouteBootstrapContext";
-import { isAuthenticated } from "../../auth";
 import OptimizedImage from "../../components/OptimizedImage";
 import { resolveImageSources } from "../../utils/image";
 import {
@@ -36,37 +37,6 @@ const ShopPageHelmet = lazy(() => import("./ShopPageHelmet"));
 
 const MULTI_SELECT_FILTER_KEYS = ["color", "category", "size"];
 const PRICE_EPSILON = 0.01;
-
-function emitGaEvent(payload = {}) {
-	if (typeof window === "undefined" || typeof window.gtag !== "function") return;
-	try {
-		window.gtag("event", `${payload.action || "event"}`.trim(), {
-			event_category: payload.category,
-			event_label: payload.label,
-			value: payload.value,
-		});
-	} catch {}
-}
-
-function emitFbTrack(eventName, payload = {}, options = {}) {
-	if (typeof window === "undefined" || typeof window.fbq !== "function") return;
-	try {
-		window.fbq("track", eventName, payload, options);
-	} catch {}
-}
-
-async function postFacebookConversion(payload = {}) {
-	try {
-		await fetch(`${process.env.REACT_APP_API_URL}/facebookpixel/conversionapi`, {
-			method: "POST",
-			headers: {
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify(payload),
-			keepalive: true,
-		});
-	} catch {}
-}
 
 function createDefaultFilters() {
 	return {
@@ -288,16 +258,6 @@ function clampPriceRange(range = [0, 1000], bounds = [0, 1000]) {
 	];
 }
 
-function resolvePreferredImageSources(image) {
-	const { primary, fallback } = resolveImageSources(image);
-	const cloudinaryCandidate =
-		fallback && fallback.includes("res.cloudinary.com") ? fallback : "";
-	const optimizedPrimary = cloudinaryCandidate || primary || fallback || "";
-	const safeFallback =
-		(optimizedPrimary !== primary && primary) || fallback || optimizedPrimary;
-	return { primary: optimizedPrimary, fallback: safeFallback || optimizedPrimary };
-}
-
 function expandProductsForShop(rawProducts = [], legacyCategorySlug = "") {
 	const uniqueProductMap = {};
 	const processed = (Array.isArray(rawProducts) ? rawProducts : [])
@@ -496,9 +456,8 @@ function ShopPageMain() {
 		[]
 	);
 
+	const commerceListRef = useCommerceItemList(products, "shop_products", "Shop Products", podOccasion);
 	const { openSidebar2, addToCart } = useCartContext();
-	const auth = isAuthenticated() || {};
-	const user = auth.user || null;
 
 	// Fetch master color list
 	useEffect(() => {
@@ -1016,12 +975,9 @@ function ShopPageMain() {
 	// Decide product link
 	function getProductLink(product = {}, personalization) {
 		if (product?.printifyProductDetails?.POD) {
-			const safe = savePodPersonalization(
-				personalization || { occasion: podOccasion, name: podName }
-			);
 			const slug = toPodSlug(product?.productName);
 			return `/custom-gifts/${slug}/${product._id}${buildPersonalizationSearch(
-				safe
+				personalization || { occasion: podOccasion, name: podName }
 			)}`;
 		}
 		return `/single-product/${product?.slug || ""}/${
@@ -1046,6 +1002,9 @@ function ShopPageMain() {
 
 			<ShopPageMainOverallWrapper>
 				<ShopPageMainWrapper>
+					<CollectionTitle>
+						{toTitleCase(initialShopBootstrap?.collectionTitle || "Products")}
+					</CollectionTitle>
 					{isDesktopViewport ? (
 						<ConfigProvider theme={antTheme}>
 							<FiltersSection>
@@ -1372,7 +1331,7 @@ function ShopPageMain() {
 
 					{/* ==================== PRODUCT CARDS ==================== */}
 					<ProductsSection>
-						<ProductsGrid>
+						<ProductsGrid ref={commerceListRef}>
 							{products.map((prod, idx) => {
 								const isPOD = prod?.printifyProductDetails?.POD;
 
@@ -1395,17 +1354,16 @@ function ShopPageMain() {
 											: []
 									  ).find((attribute) => {
 											const candidate = attribute?.exampleDesignImage;
-											const { primary, fallback } =
-												resolvePreferredImageSources(candidate);
-											return Boolean(primary || fallback);
+											return Boolean(resolveImageSources(candidate).primary);
 									  })?.exampleDesignImage || null
 									: null;
 								const imageCandidate =
 									(isPOD && podExampleDesignImage) || fallbackGridImageCandidate;
-								const { primary, fallback } =
-									resolvePreferredImageSources(imageCandidate);
-								const primarySrc = primary || fallback || "";
-								const fallbackSrc = fallback || primary || "";
+								const { primary: primarySrc, fallback: fallbackSrc } =
+									resolveImageSources(imageCandidate);
+								const candleMockup = isPOD && prod?._id === POD_CANDLE_PRODUCT_ID
+									? getArchivedPodMockup(prod._id)
+									: "";
 
 								// Price logic
 								const originalPrice = prod?.price || 0;
@@ -1436,35 +1394,10 @@ function ShopPageMain() {
 
 											{totalQty > 0 ? (
 												<CartIcon
+													type='button'
+													aria-label={`Add ${prod?.productName || "product"} to cart`}
 													onClick={(event) => {
 														event.stopPropagation();
-														emitGaEvent({
-															category: "Add To Cart",
-															action: "User added product from Products Page",
-															label: `User added ${prod?.productName || "unknown"}`,
-														});
-
-														emitFbTrack("AddToCart", {
-															content_name: prod.productName,
-															content_ids: [prod._id],
-															content_type: "product",
-															currency: "USD",
-															value: prod.priceAfterDiscount || prod.price,
-															contents: [{ id: prod._id, quantity: 1 }],
-														});
-
-														const eventId = `AddToCart-ShopMain-${prod?._id}-${Date.now()}`;
-														void postFacebookConversion({
-															eventName: "AddToCart",
-															eventId,
-															email: user?.email || "Unknown",
-															phone: user?.phone || "Unknown",
-															currency: "USD",
-															value: prod?.priceAfterDiscount || prod?.price,
-															contentIds: [prod?._id],
-															userAgent: window.navigator.userAgent,
-														});
-
 														readProduct(prod?._id).then((res) => {
 															if (res?.error) {
 																console.log(res.error);
@@ -1476,68 +1409,52 @@ function ShopPageMain() {
 															addToCart(prod?._id, null, 1, res, chosenAttr);
 														});
 													}}
-												/>
+												>
+													<ShoppingCartOutlined aria-hidden='true' />
+												</CartIcon>
 											) : (
 												<OutOfStockBadge>Out of Stock</OutOfStockBadge>
 											)}
 
-											{primarySrc ? (
-												<ProductImage
-													src={primarySrc}
-													fallbackSrc={fallbackSrc}
-													alt={prod?.productName || "Product Image"}
-													loading={idx < 2 ? "eager" : "lazy"}
-													fetchPriority={idx < 2 ? "high" : undefined}
-													decoding='async'
-													sizes='(max-width: 576px) 48vw, (max-width: 992px) 48vw, (max-width: 1200px) 32vw, 16vw'
-													widths={[220, 320, 420, 540, 720]}
-													width={320}
-													height={320}
-													onClick={() => {
-														const eventId = `Lead-ShopMain-${prod?._id}-${Date.now()}`;
-
-														emitGaEvent({
-															category: "Single Product Clicked",
-															action:
-																"User Navigated To Single Product From Products Page",
-															label: `User viewed ${prod?.productName || "unknown"}`,
-														});
-
-														emitFbTrack("Lead", {
-															content_name: `User viewed ${prod?.productName || "unknown"} From Shop Page`,
-															click_type: "Shop Page Product Clicked",
-														});
-
-														void postFacebookConversion({
-															eventName: "Lead",
-															eventId,
-															email: user?.email || "Unknown",
-															phone: user?.phone || "Unknown",
-															currency: "USD",
-															value: 0,
-															contentIds: [prod?._id],
-															userAgent: window.navigator.userAgent,
-														});
-
-														window.scrollTo({ top: 0, behavior: "smooth" });
+											<ProductImageLink
+												to={getProductLink(prod)}
+												aria-label={`View ${prod?.productName || "product"}`}
+												onClick={(event) => {
+													if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+														trackCommerceItemSelection(prod, "shop_products", "Shop Products", { occasion: podOccasion, index: idx });
+												window.scrollTo({ top: 0, behavior: "smooth" });
 														if (
 															prod?.printifyProductDetails?.POD &&
 															shouldAskForPodPersonalization()
 														) {
+															event.preventDefault();
 															setPendingPodProduct(prod);
 															setShowPodWelcomeModal(true);
 															return;
 														}
-														const safePersonalization = savePodPersonalization({
+														savePodPersonalization({
 															occasion: podOccasion,
 															name: podName,
 														});
-														history.push(getProductLink(prod, safePersonalization));
 													}}
-												/>
-											) : (
-												<NoImagePlaceholder>Image unavailable</NoImagePlaceholder>
-											)}
+											>
+												{candleMockup || primarySrc ? (
+													<ProductImage
+														src={candleMockup || primarySrc}
+														fallbackSrc={candleMockup ? primarySrc : fallbackSrc}
+														alt={prod?.productName || "Product Image"}
+														loading={idx < 2 ? "eager" : "lazy"}
+														fetchPriority={idx < 2 ? "high" : undefined}
+														decoding='async'
+														sizes='(max-width: 576px) 48vw, (max-width: 992px) 48vw, (max-width: 1200px) 32vw, 16vw'
+														widths={[220, 320, 420, 540, 720]}
+														width={320}
+														height={320}
+													/>
+												) : (
+													<NoImagePlaceholder>Image unavailable</NoImagePlaceholder>
+												)}
+											</ProductImageLink>
 										</ImageContainer>
 
 										<ProductCardBody>
@@ -1718,25 +1635,30 @@ export default ShopPageMain;
 /* ============================= STYLES ============================= */
 
 const ShopPageMainOverallWrapper = styled.div`
-	background: white;
 	margin: auto;
 	overflow: hidden !important;
 `;
 
 const ShopPageMainWrapper = styled.div`
 	min-height: 800px;
-	padding: 100px 10px;
+	padding: clamp(28px, 4vw, 52px) clamp(12px, 3vw, 40px);
 	max-width: 1800px;
-	background: white;
 	margin: auto;
 
 	@media (max-width: 750px) {
-		padding: 10px 3px;
+		padding: 18px 12px;
 	}
 `;
 
+const CollectionTitle = styled.h1`
+	margin: 0 0 20px;
+	color: var(--serene-ink);
+	font-size: clamp(1.5rem, 3vw, 2.25rem);
+`;
+
 const FiltersSection = styled.div`
-	background: var(--background-light);
+	background: var(--serene-surface);
+	border: 1px solid var(--serene-border);
 	padding: 20px;
 	margin-bottom: 20px;
 	border-radius: 8px;
@@ -1751,7 +1673,7 @@ const DesktopFiltersPlaceholder = styled.div`
 	height: 208px;
 	margin-bottom: 20px;
 	border-radius: 8px;
-	background: linear-gradient(90deg, #f7f4ef, #f2ece5, #f7f4ef);
+	background: var(--serene-surface);
 	animation: desktopFilterPulse 1.6s ease-in-out infinite;
 
 	@media (min-width: 577px) {
@@ -1818,10 +1740,15 @@ const SearchForm = styled.form`
 	display: flex;
 	align-items: stretch;
 	width: 100%;
-	border: 1px solid #d8d1c5;
+	border: 1px solid var(--serene-border);
 	border-radius: 10px;
 	overflow: hidden;
 	background: #fff;
+
+	&:focus-within {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 2px;
+	}
 `;
 
 const SearchInput = styled.input`
@@ -1830,7 +1757,7 @@ const SearchInput = styled.input`
 	border: 0;
 	padding: 0.78rem 0.9rem;
 	font-size: 0.95rem;
-	color: var(--text-color-dark);
+	color: var(--serene-ink);
 	background: transparent;
 
 	&:focus {
@@ -1840,16 +1767,16 @@ const SearchInput = styled.input`
 
 const SearchSubmitButton = styled.button`
 	border: 0;
-	border-left: 1px solid #d8d1c5;
-	background: var(--secondary-color);
-	color: var(--button-font-color);
+	border-left: 1px solid var(--serene-border);
+	background: var(--serene-emphasis);
+	color: var(--serene-on-dark);
 	padding: 0 1rem;
 	font-weight: 700;
 	cursor: pointer;
 	transition: var(--main-transition);
 
 	&:hover {
-		background: var(--secondary-color-dark);
+		background: var(--serene-focus);
 	}
 `;
 
@@ -1904,19 +1831,23 @@ const FiltersTriggerButton = styled.button`
 	align-items: center;
 	justify-content: center;
 	gap: 6px;
-	border: 1px solid var(--secondary-color);
-	background: var(--secondary-color);
-	color: var(--button-font-color);
+	border: 1px solid var(--serene-focus);
+	background: var(--serene-emphasis);
+	color: var(--serene-on-dark);
 	border-radius: 8px;
 	padding: 0 14px;
-	height: 40px;
+	min-height: 44px;
 	font-weight: 600;
 	cursor: pointer;
 	transition: var(--main-transition);
 
 	&:hover {
-		background: var(--secondary-color-dark);
-		border-color: var(--secondary-color-dark);
+		background: var(--serene-focus);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus);
+		outline-offset: 2px;
 	}
 
 	@media (min-width: 577px) {
@@ -1945,7 +1876,8 @@ const DrawerActionsRow = styled.div`
 `;
 
 const ProductsSection = styled.div`
-	background: var(--background-light);
+	background: var(--serene-surface);
+	border: 1px solid var(--serene-border);
 	padding: 20px;
 	border-radius: 8px;
 
@@ -1980,8 +1912,9 @@ const ProductCard = styled.article`
 	height: 100%;
 	transition: var(--main-transition);
 	text-transform: capitalize;
-	background: #fff;
-	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+	background: var(--serene-card);
+	border: 1px solid var(--serene-border);
+	box-shadow: 0 1px 3px rgba(39, 52, 41, 0.06);
 
 	&:hover {
 		transform: translateY(-6px);
@@ -2022,6 +1955,16 @@ const ImageContainer = styled.div`
 	aspect-ratio: 1 / 1;
 	overflow: hidden;
 	border-radius: 10px 10px 0 0;
+`;
+
+const ProductImageLink = styled(Link)`
+	display: block;
+	width: 100%;
+	height: 100%;
+
+	&:focus-visible {
+		outline-offset: -3px;
+	}
 
 	> picture {
 		display: block !important;
@@ -2086,10 +2029,16 @@ const NoImagePlaceholder = styled.div`
 	background: #f3f3f3;
 `;
 
-const CartIcon = styled(ShoppingCartOutlined)`
+const CartIcon = styled.button`
 	position: absolute;
 	top: 20px;
 	right: 20px;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 44px;
+	height: 44px;
+	border: 0;
 	font-size: 24px;
 	color: var(--button-font-color);
 	background-color: rgba(0, 0, 0, 0.5);

@@ -1,150 +1,179 @@
-/** @format */
-
 import React from "react";
 import styled from "styled-components";
-import { useHistory } from "react-router-dom";
-import { FaFacebookF, FaInstagram } from "react-icons/fa";
+import { Link } from "react-router-dom";
+import { FaFacebookF } from "react-icons/fa";
+import { STOREFRONT_LOGO } from "@/lib/storefront-media";
 
-const Footer = () => {
-	const history = useHistory();
-	const handleNavigation = (url) => {
-		history.push(url);
-	};
-
+export default function Footer() {
 	return (
 		<Wrapper>
 			<ContentWrapper>
-				<MenuWrapper>
-					<MenuItem onClick={() => handleNavigation("/about")}>About</MenuItem>
-					<MenuItem onClick={() => handleNavigation("/contact")}>
-						Contact
-					</MenuItem>
-					<MenuItem onClick={() => handleNavigation("/our-products")}>
-						Shop
-					</MenuItem>
-				</MenuWrapper>
-
-				<SocialIcons>
-					<Icon
-						href='https://www.facebook.com/profile.php?id=61575325586166'
-						target='_blank'
-						rel='noopener noreferrer'
-						aria-label='Facebook'
-					>
-						<FaFacebookF />
-					</Icon>
-					<Icon
-						href='https://www.facebook.com/profile.php?id=61575325586166'
-						target='_blank'
-						rel='noopener noreferrer'
-						aria-label='Instagram'
-					>
-						<FaInstagram />
-					</Icon>
-				</SocialIcons>
-
-				<ContactInfo>
-					sally.abdelrazak@serenejannat.com <br />
-					(951) 565-7568
-				</ContactInfo>
-
-				<Terms
-					onClick={() => handleNavigation("/privacy-policy-terms-conditions")}
-				>
-					Serene Jannat | Terms & Conditions
-				</Terms>
-				<Terms onClick={() => handleNavigation("/return-refund-policy")}>
-					Serene Jannat | Return & Refund Policy
-				</Terms>
-
-				<Copyright>
-					Copyright (c) {new Date().getFullYear()} Serene Jannat All Rights
-					Reserved.
-				</Copyright>
+				<FooterMain>
+					<BrandDetails>
+						<BrandLink to='/'>
+							<img src={STOREFRONT_LOGO} alt='Serene Jannat home' width={441} height={111} loading='lazy' decoding='async' />
+						</BrandLink>
+						<ContactInfo>
+							<a href='mailto:sally.abdelrazak@serenejannat.com'>sally.abdelrazak@serenejannat.com</a>
+							<a href='tel:+19515657568'>(951) 565-7568</a>
+						</ContactInfo>
+					</BrandDetails>
+					<FooterNavigation>
+						<MenuWrapper aria-label='Store links'>
+							<FooterLink to='/our-products'>Shop</FooterLink>
+							<FooterLink to='/custom-gifts'>Personalized gifts</FooterLink>
+							<FooterLink to='/about'>About</FooterLink>
+							<FooterLink to='/contact'>Contact</FooterLink>
+						</MenuWrapper>
+						<Icon
+							href='https://www.facebook.com/profile.php?id=61575325586166'
+							target='_blank'
+							rel='noopener noreferrer'
+							aria-label='Facebook'
+						>
+							<FaFacebookF aria-hidden='true' />
+						</Icon>
+					</FooterNavigation>
+				</FooterMain>
+				<FooterBase>
+					<PolicyLinks aria-label='Store policies'>
+						<FooterLink to='/privacy-policy-terms-conditions'>Terms &amp; conditions</FooterLink>
+						<FooterLink to='/cookie-policy'>Cookie policy and settings</FooterLink>
+						<FooterLink to='/return-refund-policy'>Returns &amp; refunds</FooterLink>
+					</PolicyLinks>
+					<Copyright>© {new Date().getFullYear()} Serene Jannat</Copyright>
+				</FooterBase>
 			</ContentWrapper>
 		</Wrapper>
 	);
-};
+}
 
-const Wrapper = styled.div`
-	background-color: var(--neutral-dark);
-	display: flex;
-	justify-content: center;
+const Wrapper = styled.footer`
+	background: var(--serene-footer);
+	color: var(--serene-on-dark);
+	border-top: 1px solid #738e7d;
+	box-shadow: inset 0 1px rgba(244, 219, 166, 0.27);
 	width: 100%;
-	padding: 40px 20px;
-	box-sizing: border-box;
-`;
+	padding: clamp(32px, 5vw, 64px) clamp(18px, 5vw, 64px) 24px;
 
-const ContentWrapper = styled.div`
-	display: flex;
-	flex-direction: column;
-	align-items: center;
-	text-align: center;
-	width: 100%;
-	max-width: 1200px;
-`;
-
-const MenuWrapper = styled.div`
-	display: flex;
-	gap: 20px;
-	margin-bottom: 20px;
-`;
-
-const MenuItem = styled.div`
-	color: #3f332a;
-	font-family: "SF Pro Display", sans-serif;
-	font-size: 16px;
-	font-weight: 600;
-	cursor: pointer;
-	transition: color 0.3s;
-
-	&:hover {
-		color: var(--accent-color-1);
+	a:focus-visible {
+		outline: 2px solid var(--serene-focus-on-dark);
+		outline-offset: 4px;
 	}
 `;
 
-const SocialIcons = styled.div`
+const ContentWrapper = styled.div`
+	max-width: 1230px;
+	margin-inline: auto;
+`;
+
+const FooterMain = styled.div`
 	display: flex;
-	gap: 15px;
-	margin-bottom: 20px;
+	justify-content: space-between;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 28px 40px;
+	padding-bottom: clamp(23px, 4vw, 40px);
+`;
+
+const BrandDetails = styled.div`
+	display: grid;
+	justify-items: start;
+	gap: 13px;
+	min-width: 0;
+`;
+
+const BrandLink = styled(Link)`
+	display: inline-flex;
+	padding: 8px 12px;
+	border: 1px solid #eedbb6;
+	border-radius: 10px;
+	background: var(--serene-header);
+
+	img {
+		display: block;
+		width: 170px;
+		height: auto;
+	}
+`;
+
+const FooterNavigation = styled.div`
+	display: grid;
+	justify-items: end;
+	gap: 17px;
+
+	@media (max-width: 760px) {
+		justify-items: start;
+	}
+`;
+
+const MenuWrapper = styled.nav`
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px clamp(16px, 3vw, 32px);
+	font-size: 0.95rem;
+`;
+
+const FooterLink = styled(Link)`
+	color: inherit;
+	font-weight: 700;
+	text-underline-offset: 4px;
+
+	&:hover {
+		color: var(--serene-focus-on-dark);
+		text-decoration: underline;
+	}
 `;
 
 const Icon = styled.a`
-	color: var(--primary-color);
-	font-size: 24px;
-	transition: color 0.3s;
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 1px solid var(--serene-edge-on-dark);
+	border-radius: 50%;
+	background: var(--serene-control-on-dark);
+	color: inherit;
+	font-size: 18px;
 
 	&:hover {
-		color: var(--accent-color-1);
+		background: var(--serene-active);
+		color: var(--serene-ink);
 	}
 `;
 
 const ContactInfo = styled.div`
-	color: #4c3f35;
-	font-family: "SF Pro Display", sans-serif;
-	font-size: 14px;
-	line-height: 1.5;
-	margin-bottom: 30px;
-`;
+	display: grid;
+	color: var(--serene-muted-on-dark);
+	font-size: 0.9rem;
+	line-height: 1.65;
+	overflow-wrap: anywhere;
 
-const Terms = styled.div`
-	color: #3f332a;
-	font-family: "SF Pro Display", sans-serif;
-	font-size: 14px;
-	font-weight: 600;
-	cursor: pointer;
-	transition: color 0.3s;
-	margin-bottom: 20px;
-
-	&:hover {
-		color: var(--accent-color-1);
+	a:hover {
+		color: var(--serene-focus-on-dark);
+		text-decoration: underline;
 	}
 `;
 
-const Copyright = styled.div`
-	color: #5a4c42;
-	font-family: "SF Pro Display", sans-serif;
-	font-size: 12px;
+const FooterBase = styled.div`
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: space-between;
+	align-items: center;
+	gap: 14px 24px;
+	border-top: 1px solid rgba(218, 232, 217, 0.28);
+	padding-top: 18px;
+	color: var(--serene-muted-on-dark);
 `;
 
-export default Footer;
+const PolicyLinks = styled.nav`
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px 23px;
+	font-size: 0.83rem;
+`;
+
+const Copyright = styled.div`
+	font-size: 0.75rem;
+	line-height: 1.45;
+`;

@@ -1,4 +1,16 @@
-import { getAllProductsForSeo, getColorsCatalog } from "@/lib/api";
+import {
+  getAllProductsForSeo,
+  getColorsCatalog,
+  getShippingOptions,
+} from "@/lib/api";
+import { getPrintifyShippingBasePrice } from "@/lib/checkout-shipping";
+import { getNationwideShippingPrice } from "@/lib/catalog-shipping";
+import {
+  catalogListPrice,
+  getGlassType,
+  isAvailableGlass,
+  isGlassProduct,
+} from "@/lib/glass-catalog.mjs";
 import {
   buildPodSelectionQuery,
   buildProductPath,
@@ -15,6 +27,7 @@ import {
 } from "@/lib/product-helpers";
 import { formatPrice } from "@/lib/utils";
 import { absoluteXmlUrl, escapeXml, xmlResponse } from "@/lib/xml";
+import { getPodCatalogGroupId, getPodCatalogItemId, getRegularCatalogItemId } from "@/lib/catalog-item-id";
 
 export const revalidate = 1800;
 export const dynamic = "force-dynamic";
@@ -22,8 +35,6 @@ export const dynamic = "force-dynamic";
 const FEED_CURRENCY = "USD";
 const FEED_SHIPPING_COUNTRY = "US";
 const FEED_SHIPPING_SERVICE = "Standard";
-const DEFAULT_SHIPPING_PRICE_USD = 0;
-const MAX_FEED_IDENTIFIER_LENGTH = 50;
 const MAX_FEED_IMAGE_COUNT = 3;
 const DEFAULT_CLOUDINARY_FEED_IMAGE =
   "https://res.cloudinary.com/infiniteapps/image/upload/v1723694291/janat/default-image.jpg";
@@ -46,6 +57,11 @@ function getCategoryInferenceText(product = {}) {
 }
 
 function inferGoogleProductCategory(product = {}) {
+  if (isGlassProduct(product)) {
+    if (getGlassType(product) === "vases") return "Home & Garden > Decor > Vases";
+    // A glass candle holder isn't a candle.
+    return "Home & Garden > Decor";
+  }
   const text = getCategoryInferenceText(product);
   if (!text) return "Home & Garden > Decor";
   if (text.includes("mug")) {
@@ -158,54 +174,6 @@ function buildApparelAttributesXml(product = {}, googleCategory = "") {
 function toSafeQueryValue(value = "") {
   if (typeof value === "symbol") return "";
   return `${value ?? ""}`.trim();
-}
-
-function toFeedIdToken(value = "") {
-  const raw = toSafeQueryValue(value);
-  if (!raw) return "";
-  return raw
-    .replace(/[^a-zA-Z0-9._-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
-function hashFeedToken(value = "") {
-  let hash = 2166136261;
-  for (const char of `${value || ""}`) {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return (hash >>> 0).toString(36);
-}
-
-function trimFeedToken(value = "", maxLength = MAX_FEED_IDENTIFIER_LENGTH) {
-  if (maxLength <= 0) return "";
-  const token = toFeedIdToken(value);
-  if (!token) return "";
-  return token.slice(0, maxLength).replace(/-+$/g, "");
-}
-
-function buildScopedFeedIdentifier(primary = "", secondary = "", scope = "") {
-  const primaryToken =
-    trimFeedToken(primary, 24) || trimFeedToken("item", 24) || "item";
-  const secondaryToken = toFeedIdToken(secondary);
-  const scopeToken = toFeedIdToken(scope);
-  const raw = [primaryToken, secondaryToken, scopeToken]
-    .filter(Boolean)
-    .join("-");
-
-  if (!raw) return primaryToken;
-  if (raw.length <= MAX_FEED_IDENTIFIER_LENGTH) return raw;
-
-  const hash = hashFeedToken(raw).slice(0, 6);
-  const secondaryMaxLength =
-    MAX_FEED_IDENTIFIER_LENGTH - primaryToken.length - hash.length - 2;
-  const compactSecondary = trimFeedToken(
-    secondaryToken || scopeToken || "variant",
-    secondaryMaxLength,
-  );
-
-  return [primaryToken, compactSecondary, hash].filter(Boolean).join("-");
 }
 
 function normalizeHexColor(value = "") {
@@ -342,11 +310,11 @@ function cloudinaryOnlyImageUrls(urls = []) {
 
 function buildFeedImageSet(
   product = {},
-  { attr = null, occasion = "", color = "", size = "", scent = "" } = {},
+  { attr = null, occasion = "", color = "", size = "", scent = "", variantId = "" } = {},
 ) {
   const images = getProductSeoImages(
     product,
-    { occasion, color, size, scent },
+    { occasion, color, size, scent, variantId },
     MAX_FEED_IMAGE_COUNT,
   );
   return images.length ? images : [DEFAULT_CLOUDINARY_FEED_IMAGE];
@@ -362,14 +330,6 @@ function buildAdditionalImageXml(imageSet = []) {
     .join("");
 }
 
-function toNonNegativeNumber(value, fallback = 0) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    return Number(fallback) >= 0 ? Number(fallback) : 0;
-  }
-  return parsed;
-}
-
 function normalizeVariantPrice(value, fallback = 0) {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -381,29 +341,13 @@ function normalizeVariantPrice(value, fallback = 0) {
   return parsed;
 }
 
-function resolveShippingPriceUsd(product = {}, attr = null) {
-  const candidates = [
-    attr?.shippingPrice,
-    attr?.shipping_price,
-    product?.shippingPrice,
-    product?.shipping_price,
-    product?.shippingFees,
-  ];
-  for (const candidate of candidates) {
-    const parsed = Number(candidate);
-    if (Number.isFinite(parsed) && parsed >= 0) {
-      return parsed;
-    }
-  }
-  return DEFAULT_SHIPPING_PRICE_USD;
-}
+function buildShippingXml(product, nationwidePrice) {
+  if (product.shipping === false) return "";
+  const shippingPrice = product.isPrintifyProduct
+    ? getPrintifyShippingBasePrice(product.productName)
+    : nationwidePrice;
+  if (shippingPrice === null) return "";
 
-function buildShippingXml(product = {}, attr = null) {
-  if (product?.shipping === false) return "";
-  const shippingPrice = toNonNegativeNumber(
-    resolveShippingPriceUsd(product, attr),
-    DEFAULT_SHIPPING_PRICE_USD,
-  );
   return `<g:shipping>
 		<g:country>${escapeXml(FEED_SHIPPING_COUNTRY)}</g:country>
 		<g:service>${escapeXml(FEED_SHIPPING_SERVICE)}</g:service>
@@ -470,6 +414,7 @@ function buildMerchantVariantTitle(
 
 function buildCustomLabelXml({
   categoryName = "",
+  glassType = "",
   occasion = "",
   color = "",
   size = "",
@@ -481,12 +426,13 @@ function buildCustomLabelXml({
     categoryName
       ? `<g:custom_label_0>${escapeXml(categoryName)}</g:custom_label_0>`
       : "",
-    occasion
-      ? `<g:custom_label_1>${escapeXml(occasion)}</g:custom_label_1>`
+    occasion || glassType
+      ? `<g:custom_label_1>${escapeXml(occasion || glassType)}</g:custom_label_1>`
       : isPod
         ? "<g:custom_label_1>Everyday</g:custom_label_1>"
         : "",
     isPod ? "<g:custom_label_2>print-on-demand</g:custom_label_2>" : "",
+    glassType ? "<g:custom_label_2>glass</g:custom_label_2>" : "",
     color || scent
       ? `<g:custom_label_3>${escapeXml(color || scent)}</g:custom_label_3>`
       : "",
@@ -554,6 +500,7 @@ function buildPodFeedItems({
   categoryName,
   googleCategory,
   colorLookup,
+  shippingXml,
 }) {
   const occasions = getPodOccasions(product);
   const selections = getPodVariantSelections(product);
@@ -593,13 +540,13 @@ function buildPodFeedItems({
       const imageSet = buildFeedImageSet(product, {
         attr,
         occasion,
+        variantId: selection.variantId,
         color: selectedColor || selection.color,
         size: selection.size,
         scent: selection.scent,
       });
       const primaryImage = imageSet[0] || "";
       const additionalImageLinks = buildAdditionalImageXml(imageSet);
-      const shippingXml = buildShippingXml(product, attr);
       const { originalPrice, effectivePrice } = resolveVariantPricing(
         product,
         attr,
@@ -632,18 +579,8 @@ function buildPodFeedItems({
         size: selection.size,
         scent: selection.scent,
       });
-      const occasionToken = toFeedIdToken(occasion || "custom") || "custom";
-      const variantIdentity =
-        selection.variantSku ||
-        selection.variantId ||
-        selection.token ||
-        `${index + 1}`;
-      const itemId = buildScopedFeedIdentifier(
-        product._id,
-        variantIdentity,
-        occasionToken,
-      );
-      const itemGroupId = buildScopedFeedIdentifier(product._id, occasionToken);
+      const itemId = getPodCatalogItemId(product._id, selection, occasion, index);
+      const itemGroupId = getPodCatalogGroupId(product._id, occasion);
 
       return `<item>
 	<g:id>${escapeXml(itemId)}</g:id>
@@ -700,6 +637,7 @@ function buildStandardFeedItems({
   categoryName,
   googleCategory,
   colorLookup,
+  shippingXml,
 }) {
   const attributes = Array.isArray(product?.productAttributes)
     ? product.productAttributes
@@ -713,14 +651,12 @@ function buildStandardFeedItems({
 
   if (!attributes.length) {
     const effectivePrice = getProductPrice(product);
-    const originalPrice =
-      Number(product?.price || 0) > 0 ? Number(product.price) : effectivePrice;
+    const originalPrice = catalogListPrice(product.price, effectivePrice);
     const availability = resolveAvailability(product, null);
     const imageSet = buildFeedImageSet(product, {});
     const primaryImage = imageSet[0] || fallbackImage;
     const description = buildFeedDescription(baseDescription, { isPod: false });
     const additionalImageLinks = buildAdditionalImageXml(imageSet);
-    const shippingXml = buildShippingXml(product, null);
     const performanceMaxLabel = buildPerformanceMaxPriceLabel({
       effectivePrice,
       isPod: false,
@@ -730,7 +666,7 @@ function buildStandardFeedItems({
 
     return [
       `<item>
-	<g:id>${escapeXml(String(product._id))}</g:id>
+	<g:id>${escapeXml(getRegularCatalogItemId(product._id))}</g:id>
 	<title>${escapeXml(name)}</title>
 	<description>${escapeXml(description)}</description>
 	<link>${escapeXml(baseLink)}</link>
@@ -751,7 +687,11 @@ function buildStandardFeedItems({
 	<g:brand>${escapeXml(brand)}</g:brand>
 	<g:product_type>${escapeXml(categoryName)}</g:product_type>
 	<g:google_product_category>${escapeXml(googleCategory)}</g:google_product_category>
-	${buildCustomLabelXml({ categoryName, performanceMaxLabel })}
+	${buildCustomLabelXml({
+    categoryName,
+    performanceMaxLabel,
+    glassType: isAvailableGlass(product) && effectivePrice > 0 ? getGlassType(product) : "",
+  })}
 	${apparelAttributesXml}
 	<g:identifier_exists>false</g:identifier_exists>
 </item>`,
@@ -777,7 +717,6 @@ function buildStandardFeedItems({
     });
     const primaryImage = imageSet[0] || fallbackImage;
     const additionalImageLinks = buildAdditionalImageXml(imageSet);
-    const shippingXml = buildShippingXml(product, attr);
     const { originalPrice, effectivePrice } = resolveVariantPricing(
       product,
       attr,
@@ -801,9 +740,7 @@ function buildStandardFeedItems({
       size: attr?.size,
       scent: attr?.scent,
     });
-    const variantToken =
-      toFeedIdToken(attr?.SubSKU) || toFeedIdToken(attr?.PK) || `${index + 1}`;
-    const variantId = buildScopedFeedIdentifier(product._id, variantToken);
+    const variantId = getRegularCatalogItemId(product._id, attr, index);
 
     return `<item>
 	<g:id>${escapeXml(variantId)}</g:id>
@@ -847,19 +784,29 @@ function buildStandardFeedItems({
 export async function GET(request) {
   const toAbsoluteUrl = (path = "/") => absoluteXmlUrl(path, request);
 
-  let products = [];
-  let colorLookup = new Map();
+  let products;
+  let colorCatalog;
+  let shippingOptions;
   try {
-    const [allProducts, colorCatalog] = await Promise.all([
-      getAllProductsForSeo({ maxPages: 200, records: 200, revalidate: 1800 }),
+    [products, colorCatalog, shippingOptions] = await Promise.all([
+      getAllProductsForSeo({
+        maxPages: 200,
+        records: 200,
+        revalidate: 1800,
+        requireComplete: true,
+      }),
       getColorsCatalog({ revalidate: 1800 }).catch(() => []),
+      getShippingOptions().catch(() => []),
     ]);
-    products = Array.isArray(allProducts) ? allProducts : [];
-    colorLookup = buildColorLookup(colorCatalog);
   } catch {
-    products = [];
+    return new Response("Product feed temporarily unavailable.", {
+      status: 503,
+      headers: { "Cache-Control": "no-store", "Retry-After": "300" },
+    });
   }
 
+  const colorLookup = buildColorLookup(colorCatalog);
+  const nationwidePrice = getNationwideShippingPrice(shippingOptions);
   const itemsXml = products
     .filter((product) => product?._id)
     .flatMap((product) => {
@@ -869,6 +816,7 @@ export async function GET(request) {
       const brand = product?.brandName || "Serene Jannat";
       const categoryName = product?.category?.categoryName || "Gifts";
       const googleCategory = inferGoogleProductCategory(product);
+      const shippingXml = buildShippingXml(product, nationwidePrice);
 
       if (isPodProduct(product)) {
         return buildPodFeedItems({
@@ -880,6 +828,7 @@ export async function GET(request) {
           categoryName,
           googleCategory,
           colorLookup,
+          shippingXml,
         });
       }
 
@@ -892,6 +841,7 @@ export async function GET(request) {
         categoryName,
         googleCategory,
         colorLookup,
+        shippingXml,
       });
     })
     .join("\n");

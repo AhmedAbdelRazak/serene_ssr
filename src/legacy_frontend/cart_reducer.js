@@ -357,7 +357,7 @@ const cart_reducer = (state, action) => {
 	}
 
 	if (action.type === CLEAR_CART) {
-		return { ...state, cart: [] };
+		return { ...state, cart: [], shipmentChosen: {} };
 	}
 
 	if (action.type === TOGGLE_CART_ITEM_AMOUNT) {
@@ -404,7 +404,8 @@ const cart_reducer = (state, action) => {
 				total_amount: 0,
 			}
 		);
-		return { ...state, total_items, total_amount };
+		const shipping = total_items ? Number(state.shipmentChosen?.shippingPrice || 0) : 0;
+		return { ...state, total_items, total_amount: Math.round((total_amount + shipping) * 100) / 100 };
 	}
 
 	if (action.type === SHIPPING_FEES) {
@@ -414,7 +415,7 @@ const cart_reducer = (state, action) => {
 
 	if (action.type === SHIPPING_DETAILS) {
 		const { chosenShipmentDetails } = action.payload;
-		const shippingPrice = chosenShipmentDetails.shippingPrice || 0;
+		const shippingPrice = Number(chosenShipmentDetails.shippingPrice || 0);
 		const total_amount =
 			state.cart.reduce(
 				(sum, item) => sum + item.priceAfterDiscount * item.amount,
@@ -423,7 +424,7 @@ const cart_reducer = (state, action) => {
 		return {
 			...state,
 			shipmentChosen: chosenShipmentDetails,
-			total_amount,
+			total_amount: Math.round(total_amount * 100) / 100,
 		};
 	}
 

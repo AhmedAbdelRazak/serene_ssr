@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import {
 	FaTimes,
 	FaHome,
+	FaGem,
 	FaProductHunt,
 	FaUserAlt,
 	FaMailBulk,
@@ -90,6 +91,8 @@ const Sidebar = ({
 			const path = window.location.pathname;
 			if (path === "/") {
 				setActiveLink("home");
+			} else if (path === "/glass") {
+				setActiveLink("glass");
 			} else if (path === "/our-products") {
 				setActiveLink("products");
 			} else if (path.startsWith("/custom-gifts")) {
@@ -149,10 +152,12 @@ const Sidebar = ({
 		<>
 			{isSidebarOpen && <Overlay onClick={() => setIsSidebarOpen(false)} />}
 			<SidebarWrapper $isOpen={isSidebarOpen}>
-				<CloseIcon onClick={() => setIsSidebarOpen(false)} />
+				<CloseButton type='button' aria-label='Close menu' onClick={() => setIsSidebarOpen(false)}>
+					<FaTimes aria-hidden='true' />
+				</CloseButton>
 
 				{fallbackLogoUrl && (
-					<Logo $isOpen={isSidebarOpen}>
+					<Logo>
 						<picture>
 							<source srcSet={webpLogoUrl} type='image/webp' />
 							<img
@@ -176,6 +181,14 @@ const Sidebar = ({
 						$isActive={activeLink === "home"}
 					>
 						<FaHome /> Home
+					</StyledLink>
+
+					<StyledLink
+						to='/glass'
+						onClick={() => handleNavLinkClick("glass")}
+						$isActive={activeLink === "glass"}
+					>
+						<FaGem /> Shop glass
 					</StyledLink>
 
 					<StyledLink
@@ -272,7 +285,7 @@ const Overlay = styled.div`
 	left: 0;
 	right: 0;
 	bottom: 0;
-	background-color: rgba(0, 0, 0, 0.5);
+	background-color: rgba(14, 34, 28, 0.47);
 	z-index: 1400;
 	animation: ${fadeIn} 0.3s ease-in-out;
 `;
@@ -284,7 +297,9 @@ const SidebarWrapper = styled.div`
 	left: 0;
 	width: min(86vw, 320px);
 	height: 100vh;
-	background: var(--primary-color-darker);
+	height: 100dvh;
+	background: var(--serene-footer);
+	color: var(--serene-on-dark);
 	padding: 24px 18px 16px;
 	transform: translateX(${(props) => (props.$isOpen ? "0" : "-100%")});
 	transition: transform 0.3s ease;
@@ -292,7 +307,7 @@ const SidebarWrapper = styled.div`
 	display: flex;
 	flex-direction: column;
 	align-items: center;
-	box-shadow: 0 0 28px rgba(0, 0, 0, 0.45);
+	box-shadow: 0 0 28px rgba(39, 52, 41, 0.2);
 
 	animation: ${(props) =>
 		props.$isOpen
@@ -304,13 +319,25 @@ const SidebarWrapper = styled.div`
 				`};
 `;
 
-const CloseIcon = styled(FaTimes)`
+const CloseButton = styled.button`
 	position: absolute;
-	top: 12px;
-	right: 12px;
+	top: 8px;
+	right: 8px;
+	display: grid;
+	place-items: center;
+	width: 44px;
+	height: 44px;
+	border: 1px solid var(--serene-edge-on-dark);
+	border-radius: 50%;
+	background: var(--serene-control-on-dark);
 	cursor: pointer;
-	color: var(--neutral-light);
-	font-size: 22px;
+	color: var(--serene-on-dark);
+	font-size: 18px;
+
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus-on-dark);
+		outline-offset: 2px;
+	}
 `;
 
 /* The logo container */
@@ -318,16 +345,9 @@ const Logo = styled.div`
 	width: 95%;
 	margin-bottom: 14px;
 	padding: 5px;
-	border-radius: 5px;
-	background-color: var(--neutral-light);
-	margin-top: 18px;
-
-	animation: ${(props) =>
-		props.$isOpen
-			? css`
-					${fadeIn} 1s ease forwards
-				`
-			: "none"};
+	border-radius: 12px;
+	background: var(--serene-header);
+	margin-top: 26px;
 
 	img {
 		width: 76%;
@@ -342,7 +362,7 @@ const Logo = styled.div`
 const HorizontalLine = styled.div`
 	width: 75%;
 	height: 2px;
-	background-color: var(--neutral-light);
+	background: linear-gradient(90deg, transparent, var(--serene-edge-on-dark), transparent);
 	margin-bottom: 14px;
 `;
 
@@ -357,23 +377,27 @@ const StyledLink = styled(Link)`
 	display: flex;
 	align-items: center;
 	gap: 10px;
-	color: ${(props) =>
-		props.$isActive ? "var(--accent-color-1)" : "var(--neutral-light)"};
+	color: ${(props) => (props.$isActive ? "var(--serene-ink)" : "var(--serene-on-dark)")};
 	font-size: 18px;
 	text-decoration: none;
 	padding: 10px 12px;
 	margin-bottom: 14px;
 	width: 100%;
 	text-align: left;
-	border-radius: 5px;
+	border-radius: 10px;
 	border: 0;
-	background: transparent;
+	background: ${(props) => (props.$isActive ? "var(--serene-active)" : "transparent")};
 	cursor: pointer;
 	font-family: inherit;
 
 	&:hover {
-		background-color: var(--accent-color-1);
-		color: var(--neutral-dark);
+		background: var(--serene-active);
+		color: var(--serene-ink);
+	}
+
+	&:focus-visible {
+		outline: 2px solid var(--serene-focus-on-dark);
+		outline-offset: -2px;
 	}
 `;
 
@@ -381,12 +405,11 @@ const AuthLinksContainer = styled.div`
 	width: 100%;
 	margin-top: auto;
 	padding-top: 10px;
-	border-top: 1px solid rgba(255, 255, 255, 0.2);
+	border-top: 1px solid var(--serene-edge-on-dark);
 
 	a {
 		text-decoration: underline;
 		font-weight: bolder;
-		color: var(--neutral-light);
 	}
 `;
 

@@ -1,5 +1,10 @@
 const CLOUDINARY_BASE_URL =
 	"https://res.cloudinary.com/infiniteapps/image/upload/";
+const STORE_ORIGIN = "https://serenejannat.com";
+const NEXT_IMAGE_WIDTHS = [
+	16, 32, 48, 64, 96, 128, 256, 384, 640, 750, 828, 1080, 1200, 1920, 2048,
+	3840,
+];
 
 const buildCloudinaryUrl = (publicId) =>
 	publicId ? `${CLOUDINARY_BASE_URL}${publicId}` : "";
@@ -19,6 +24,35 @@ const sanitizeUrlCandidate = (value = "") => {
 	if (normalized.startsWith("//")) return `https:${normalized}`;
 	return normalized.replace(/^http:\/\//i, "https://");
 };
+
+export const getStoreAssetUrl = (value) => {
+	const candidate = sanitizeUrlCandidate(value);
+	if (!candidate) return "";
+
+	try {
+		const url = new URL(candidate, STORE_ORIGIN);
+		return url.origin === STORE_ORIGIN &&
+			!url.username &&
+			!url.password &&
+			url.pathname.startsWith("/assets/")
+			? url.href
+			: "";
+	} catch {
+		return "";
+	}
+};
+
+const getNextImageWidth = (width) =>
+	NEXT_IMAGE_WIDTHS.find((candidate) => candidate >= Number(width || 0)) ||
+	NEXT_IMAGE_WIDTHS[NEXT_IMAGE_WIDTHS.length - 1];
+
+export const buildNextImageUrl = (url, width) =>
+	`/_next/image?url=${encodeURIComponent(url)}&w=${getNextImageWidth(width)}&q=75`;
+
+export const buildNextImageSrcSet = (url, widths) =>
+	Array.from(new Set(widths.map(getNextImageWidth)))
+		.map((width) => `${buildNextImageUrl(url, width)} ${width}w`)
+		.join(", ");
 
 const getDirectImageUrl = (value) => {
 	if (!value) return "";
@@ -45,7 +79,7 @@ const isSameSiteUrl = (url = "") => {
 	const safeUrl = sanitizeUrlCandidate(url);
 	if (!safeUrl) return false;
 	try {
-		return new URL(safeUrl, "https://serenejannat.com").origin === "https://serenejannat.com";
+		return new URL(safeUrl, STORE_ORIGIN).origin === STORE_ORIGIN;
 	} catch {
 		return false;
 	}

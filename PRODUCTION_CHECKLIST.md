@@ -1,5 +1,7 @@
 # Serene SSR Production Checklist
 
+See the [Serene Jannat storefront and campaign handoff](STORE_HANDOFF.md) for deployed revisions, catalog assets, analytics configuration, and the next browser checks.
+
 ## 1. Secrets and env safety
 - Keep real secrets in server-only env vars (no `NEXT_PUBLIC_` prefix).
 - Use `.env.local` only on server and never commit it.
@@ -10,6 +12,8 @@
 - Build: `npm run build`
 - Start: `npm run start`
 - Run behind HTTPS reverse proxy (Nginx/Caddy) with gzip/brotli enabled.
+- Carry the generated `public/pod-mockups` archive into each release alongside its committed index in `src/lib/data`. Keep older version folders while feeds and browsers still reference them.
+- To regenerate mockups, pass a current POD catalog response, a new output folder, the matching index path, and an installed Chrome executable to `node scripts/build-pod-mockup-archive.mjs`. The builder downloads the variant’s Printify product photo, using the handle view for mugs and produces WebP storefront images and square JPEG catalog images. Advance the archive version when replacing its contents.
 
 ## 3. Crawl and SEO endpoints
 - Verify:

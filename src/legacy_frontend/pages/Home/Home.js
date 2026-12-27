@@ -87,42 +87,6 @@ const DeferredSection = ({
 	return <div ref={triggerRef}>{shouldRender ? children : fallback}</div>;
 };
 
-const sanitizeClientCategories = async (categories = []) => {
-	if (!Array.isArray(categories) || categories.length === 0) {
-		return [];
-	}
-
-	const settled = await Promise.allSettled(
-		categories.map(async (category) => {
-			const thumbnailUrl = `${category?.thumbnail?.[0]?.url || ""}`.trim();
-			if (!thumbnailUrl || !thumbnailUrl.includes("res.cloudinary.com")) {
-				return category;
-			}
-
-			try {
-				const response = await fetch(thumbnailUrl, {
-					method: "HEAD",
-					cache: "force-cache",
-				});
-				if (response.ok || (response.status !== 404 && response.status !== 410)) {
-					return category;
-				}
-			} catch {
-				return category;
-			}
-
-			return {
-				...category,
-				thumbnail: [],
-			};
-		})
-	);
-
-	return settled.map((entry, index) =>
-		entry.status === "fulfilled" ? entry.value : categories[index]
-	);
-};
-
 const Home = () => {
 	const routeBootstrap = useLegacyRouteBootstrap();
 	const initialHomeBootstrap =
@@ -160,61 +124,6 @@ const Home = () => {
 		websiteSetup || initialHomeBootstrap?.websiteSetup || null;
 
 	useEffect(() => {
-		const loadAdSense = () => {
-			if (document.querySelector('script[data-adsbygoogle="true"]')) {
-				return;
-			}
-			const script = document.createElement("script");
-			script.async = true;
-			script.src =
-				"https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-6980713140793330";
-			script.crossOrigin = "anonymous";
-			script.setAttribute("data-adsbygoogle", "true");
-			document.head.appendChild(script);
-		};
-
-		if (typeof window === "undefined") return undefined;
-
-		let loaded = false;
-		const loadOnce = () => {
-			if (loaded) return;
-			loaded = true;
-			loadAdSense();
-			window.removeEventListener("pointerdown", loadOnce);
-			window.removeEventListener("keydown", loadOnce);
-			window.removeEventListener("touchstart", loadOnce);
-			window.removeEventListener("scroll", loadOnce);
-		};
-
-		window.addEventListener("pointerdown", loadOnce, {
-			passive: true,
-			once: true,
-		});
-		window.addEventListener("keydown", loadOnce, {
-			passive: true,
-			once: true,
-		});
-		window.addEventListener("touchstart", loadOnce, {
-			passive: true,
-			once: true,
-		});
-		window.addEventListener("scroll", loadOnce, {
-			passive: true,
-			once: true,
-		});
-
-		// Keep ads JS out of initial Lighthouse timeline.
-		const timeoutId = window.setTimeout(loadOnce, 45000);
-		return () => {
-			window.clearTimeout(timeoutId);
-			window.removeEventListener("pointerdown", loadOnce);
-			window.removeEventListener("keydown", loadOnce);
-			window.removeEventListener("touchstart", loadOnce);
-			window.removeEventListener("scroll", loadOnce);
-		};
-	}, []);
-
-	useEffect(() => {
 		if (!shouldRefetchHomeData) {
 			setLoading(false);
 			return undefined;
@@ -230,10 +139,7 @@ const Home = () => {
 				if (categoriesData?.error) {
 					console.log(categoriesData.error);
 				} else {
-					const safeCategories = await sanitizeClientCategories(
-						categoriesData.categories || []
-					);
-					setCategories(safeCategories);
+					setCategories(categoriesData.categories || []);
 					setSubcategories(categoriesData.subcategories || []);
 				}
 
@@ -292,7 +198,7 @@ const Home = () => {
 				</Suspense>
 			) : null}
 			<VisuallyHiddenH1>
-				Serene Jannat - Best Gifts and Candles Online Shop
+				Serene Jannat Glass Decor and Personalized Gifts
 			</VisuallyHiddenH1>
 
 			{/* Hero */}

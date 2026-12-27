@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import styled, { css, keyframes } from "styled-components";
 import { useHistory, useLocation } from "react-router-dom";
 import { message } from "antd";
@@ -6,12 +6,16 @@ import { Helmet } from "react-helmet-async";
 import { useCartContext } from "../../cart_context";
 import { isAuthenticated } from "../../auth";
 import { getShippingOptions, readSingleCoupon } from "../../apiCore";
+import { subscribeTrackingConsent } from "@/lib/tracking-consent";
+import { prepareTrackingQueues } from "@/lib/tracking-client";
+import { getCheckoutShippingCost, isAvailableShippingOption } from "@/lib/checkout-shipping";
 import Z1CartDetails from "./Z1CartDetails";
 import Z2StepOne from "./Z2StepOne";
 import Z3StepTwo from "./Z3StepTwo";
 import Z4StepThree from "./Z4StepThree";
 import {
 	trackCheckoutContactInfoSubmitted,
+	trackCheckoutInitiated,
 	trackCheckoutShippingInfoAdded,
 	trackCheckoutStepView,
 } from "./checkoutAnalytics";
@@ -47,6 +51,25 @@ const Cart = () => {
 	const { user } = isAuthenticated();
 	const { cart, total_amount, addShipmentDetails, shipmentChosen, removeItem } =
 		useCartContext();
+	const checkoutTracked = useRef({ analytics: false, marketing: false });
+
+	useEffect(() => {
+		const reportCheckout = () => {
+			if (!cart.length) return;
+			const ready = prepareTrackingQueues();
+			const reported = checkoutTracked.current;
+			const channels = {
+				analytics: ready.analytics && !reported.analytics,
+				marketing: ready.marketing && !reported.marketing,
+			};
+			if (trackCheckoutInitiated({ cart, channels })) {
+				reported.analytics ||= channels.analytics;
+				reported.marketing ||= channels.marketing;
+			}
+		};
+		reportCheckout();
+		return subscribeTrackingConsent(reportCheckout);
+	}, [cart]);
 
 	const [step, setStep] = useState(() =>
 		parseCheckoutStep(
@@ -59,7 +82,8 @@ const Cart = () => {
 		...(initialDraft.customerDetails || {}),
 	}));
 	const [passwordError, setPasswordError] = useState("");
-	const [allShippingOptions, setAllShippingOptions] = useState([]);
+	const [carriers, setCarriers] = useState(null);
+	const savedCarrierId = useRef(initialDraft.shipmentChosen?._id);
 	const [goodCoupon, setGoodCoupon] = useState(() => Boolean(initialDraft.goodCoupon));
 	const [appliedCoupon, setAppliedCoupon] = useState(
 		() => initialDraft.appliedCoupon || null
@@ -73,6 +97,10 @@ const Cart = () => {
 	const [accountType, setAccountType] = useState(
 		() => initialDraft.accountType || ""
 	);
+	const allShippingOptions = useMemo(() => (carriers || [])
+		.filter((option) => isAvailableShippingOption(option, cart, state, city, address))
+		.map((option) => ({ ...option, shippingPrice: getCheckoutShippingCost(option, cart) })),
+	[carriers, cart, state, city, address]);
 
 	const checkoutValue =
 		goodCoupon && appliedCoupon
@@ -115,36 +143,31 @@ const Cart = () => {
 		let isMounted = true;
 		getShippingOptions().then((data) => {
 			if (!isMounted) return;
-			if (data.error) {
-				console.log(data.error);
-				return;
-			}
-			setAllShippingOptions(data);
-
-			const draft = readCheckoutDraft();
-			if (!draft?.shipmentChosen) return;
-
-			const matchingOption = data.find(
-				(option) => option._id === draft.shipmentChosen?._id
-			);
-			if (matchingOption) {
-				addShipmentDetails({
-					...matchingOption,
-					shippingPrice:
-						draft.shipmentChosen?.shippingPrice ?? matchingOption.shippingPrice,
-				});
-				return;
-			}
-
-			if (draft.shipmentChosen?.carrierName) {
-				addShipmentDetails(draft.shipmentChosen);
-			}
+			setCarriers(Array.isArray(data) ? data : []);
+		}).catch(() => {
+			if (isMounted) setCarriers([]);
 		});
 
 		return () => {
 			isMounted = false;
 		};
-	}, [addShipmentDetails]);
+	}, []);
+
+	// Restore only a current, eligible rate. A changed address or cart must
+	// never silently retain a previous pickup or shipping price.
+	useEffect(() => {
+		if (!carriers || !cart.length) return;
+		const selectedId = shipmentChosen?._id || savedCarrierId.current;
+		savedCarrierId.current = null;
+		const current = allShippingOptions.find((option) => option._id === selectedId);
+		if (!current) {
+			if (shipmentChosen?.carrierName) addShipmentDetails({});
+			if (step === 3) setStep(2);
+		} else if (shipmentChosen?.shippingPrice !== current.shippingPrice ||
+			shipmentChosen?.carrierName !== current.carrierName) {
+			addShipmentDetails(current);
+		}
+	}, [carriers, cart.length, allShippingOptions, shipmentChosen, addShipmentDetails, step]);
 
 	useEffect(() => {
 		if (!user?.name) return;
@@ -247,6 +270,10 @@ const Cart = () => {
 	const handleNextStep = () => {
 		if (step === 1) {
 			const { name, email, phone, password, confirmPassword } = customerDetails;
+			if (!isAuthenticated() && !accountType) {
+				message.error("Choose guest checkout or create an account to continue.");
+				return;
+			}
 
 			if (
 				!name ||
@@ -279,6 +306,9 @@ const Cart = () => {
 			}
 
 			setPasswordError("");
+			if (!customerDetails.shipToName) {
+				setCustomerDetails((details) => ({ ...details, shipToName: name.trim() }));
+			}
 			trackCheckoutContactInfoSubmitted({
 				cart,
 				value: checkoutValue,
@@ -329,7 +359,7 @@ const Cart = () => {
 		const { name, value } = e.target;
 		setCustomerDetails((prevDetails) => ({
 			...prevDetails,
-			[name]: value,
+			[name]: name === "phone" ? value.replace(/[\s().-]/g, "").replace(/^\+?1(?=\d{10}$)/, "") : value,
 		}));
 	};
 
@@ -438,12 +468,13 @@ const Cart = () => {
 								const chosenOption = allShippingOptions.find(
 									(option) => option._id === e.target.value
 								);
-								addShipmentDetails(chosenOption);
+								if (chosenOption) addShipmentDetails(chosenOption);
 							}}
 							handleStateChange={(value) => setState(value)}
 							handleAddressChange={(e) => setAddress(e.target.value)}
 							handleCityChange={(e) => setCity(e.target.value)}
 							allShippingOptions={allShippingOptions}
+							shippingUnavailable={carriers?.length === 0}
 							handlePreviousStep={handlePreviousStep}
 							handleNextStep={handleNextStep}
 							state={state}

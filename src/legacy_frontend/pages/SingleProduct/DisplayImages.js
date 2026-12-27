@@ -4,7 +4,7 @@ import { Carousel } from "antd";
 import OptimizedImage from "../../components/OptimizedImage";
 import { resolveImageSources } from "../../utils/image";
 
-const DisplayImages = ({ images }) => {
+const DisplayImages = ({ images, name = "Product" }) => {
 	const safeImages = Array.isArray(images) ? images.slice(0, 5) : [];
 
 	return (
@@ -18,7 +18,7 @@ const DisplayImages = ({ images }) => {
 									key={index}
 									src={primary}
 									fallbackSrc={fallback}
-									alt={`Product view ${index + 1}`}
+									alt={`${name} view ${index + 1}`}
 									sizes='(max-width: 768px) 100vw, 700px'
 									widths={[600, 800, 1000, 1200, 1600]}
 									loading={index === 0 ? "eager" : "lazy"}
@@ -55,14 +55,16 @@ const ImageCarousel = styled.div`
 	}
 
 	@media (max-width: 768px) {
-		min-height: 400px;
+		min-height: var(--product-photo-height, 400px);
+
+		img { height: var(--product-photo-height, 400px); }
 
 		.ant-carousel,
 		.slick-slider,
 		.slick-list,
 		.slick-track,
 		.slick-slide > div {
-			min-height: 400px;
+			min-height: var(--product-photo-height, 400px);
 		}
 	}
 
@@ -94,6 +96,6 @@ const ImagePlaceholder = styled.div`
 	background: linear-gradient(90deg, #f2f6f9 0%, #e7eef4 45%, #f2f6f9 100%);
 
 	@media (max-width: 768px) {
-		height: 400px;
+		height: var(--product-photo-height, 400px);
 	}
 `;

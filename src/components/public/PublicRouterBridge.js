@@ -10,11 +10,8 @@ function buildFullPath(pathname, searchParams) {
 	return `${pathname || "/"}${search ? `?${search}` : ""}`;
 }
 
-export default function PublicRouterBridge({ children }) {
+function PublicRouter({ children, fullPath }) {
 	const nextRouter = useRouter();
-	const pathname = usePathname();
-	const searchParams = useSearchParams();
-	const fullPath = buildFullPath(pathname, searchParams);
 	const historyRef = useRef(null);
 	const syncingRef = useRef(false);
 	const currentPathRef = useRef(fullPath);
@@ -60,4 +57,18 @@ export default function PublicRouterBridge({ children }) {
 	}, [nextRouter]);
 
 	return <Router history={historyRef.current}>{children}</Router>;
+}
+
+function SearchAwareRouter({ children }) {
+	const pathname = usePathname();
+	const searchParams = useSearchParams();
+	return <PublicRouter fullPath={buildFullPath(pathname, searchParams)}>{children}</PublicRouter>;
+}
+
+export default function PublicRouterBridge({ children, staticPath }) {
+	return staticPath ? (
+		<PublicRouter fullPath={staticPath}>{children}</PublicRouter>
+	) : (
+		<SearchAwareRouter>{children}</SearchAwareRouter>
+	);
 }
