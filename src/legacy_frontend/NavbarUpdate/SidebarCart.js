@@ -375,6 +375,13 @@ const SidebarCart = ({ wide = false }) => {
 											>
 												+
 											</QuantityButton>
+											<RemoveButton
+												type='button'
+												aria-label={`Remove ${item.name} from cart`}
+												onClick={() => removeItem(item.id, item.size, item.color)}
+											>
+												<FaTrashAlt aria-hidden='true' />
+											</RemoveButton>
 										</QuantityWrapper>
 
 										<ItemPrice>Price: ${item.priceAfterDiscount}</ItemPrice>
@@ -570,12 +577,6 @@ const SidebarCart = ({ wide = false }) => {
 												)}
 											</AttributeWrapper>
 										)}
-
-										<RemoveButton
-											onClick={() => removeItem(item.id, item.size, item.color)}
-										>
-											<FaTrashAlt />
-										</RemoveButton>
 									</ItemDetails>
 								</CartItem>
 							);
@@ -584,7 +585,7 @@ const SidebarCart = ({ wide = false }) => {
 
 					{cart.length > 0 && (
 						<TotalAmount>
-							Total Amount: ${Number(total_amount).toFixed(2)}
+							Subtotal: ${Number(total_amount).toFixed(2)}
 							<hr className='col-md-6' />
 						</TotalAmount>
 					)}
@@ -738,8 +739,9 @@ const ItemDetails = styled.div`
 	display: flex;
 	flex-direction: column;
 	align-items: flex-start;
-	width: 100%;
-	position: relative;
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
 `;
 
 const ItemName = styled.p`
@@ -758,6 +760,8 @@ const OutOfStockMessage = styled.p`
 
 const QuantityWrapper = styled.div`
 	display: flex;
+	width: 100%;
+	flex-wrap: wrap;
 	align-items: center;
 	margin-bottom: 10px;
 	font-size: 0.9rem;
@@ -846,9 +850,11 @@ const PodAttributeValue = styled.div`
 `;
 
 const RemoveButton = styled.button`
-	position: absolute;
-	right: 50px;
-	top: 20px;
+	margin-inline-start: auto;
+	display: grid;
+	place-items: center;
+	min-width: 44px;
+	min-height: 44px;
 	background: none;
 	border: none;
 	color: var(--secondary-color);
@@ -857,11 +863,6 @@ const RemoveButton = styled.button`
 
 	&:hover {
 		color: var(--secondary-color-dark);
-	}
-
-	@media (max-width: 900px) {
-		right: 50px;
-		top: 20px;
 	}
 `;
 

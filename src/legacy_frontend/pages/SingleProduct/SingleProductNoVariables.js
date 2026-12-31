@@ -366,7 +366,7 @@ const SingleProductNoVariables = ({ product, likee, setLikee }) => {
 				<ProductImagesWrapper>
 					<DisplayImages images={chosenImages} name={glass ? route.title : product.productName} />
 				</ProductImagesWrapper>
-				<ProductDetailsWrapper>
+				<ProductDetailsWrapper $glass={Boolean(glass)}>
 					<ProductTitle>{glass ? route.title : product.productName}</ProductTitle>
 					<ProductPrice>{priceDisplay()}</ProductPrice>
 					{glass && (
@@ -483,6 +483,8 @@ export default SingleProductNoVariables;
 
 // Styled components...
 
+const compactPhone = "(max-width: 600px) and (max-height: 820px)";
+
 const SingleProductWrapper = styled.div`
 	display: flex;
 	flex-wrap: wrap;
@@ -498,6 +500,12 @@ const SingleProductWrapper = styled.div`
 		@media (max-width: 768px) {
 			--product-photo-height: clamp(220px, min(85vw, 40svh), 380px);
 			padding: 12px 16px;
+		}
+		/* Leave room for product details and the first-visit cookie choices.
+		   Keep the photo stable when the visitor dismisses the banner. */
+		@media ${compactPhone} {
+			--product-photo-height: clamp(120px, min(85vw, 40svh, 100svh - 450px - env(safe-area-inset-bottom, 0px)), 380px);
+			h1 { font-size: 1.25rem; line-height: 1.15; }
 		}
 	`}
 `;
@@ -516,6 +524,10 @@ const GlassPurchase = styled.div`
 		color: var(--serene-muted);
 	}
 	strong { color: var(--serene-focus); }
+	@media ${compactPhone} {
+		gap: 8px;
+		p { gap: 2px 8px; font-size: 0.875rem; }
+	}
 	button {
 		min-height: 50px;
 		max-width: none;
@@ -578,6 +590,13 @@ const ProductDetailsWrapper = styled.div`
 		padding-top: 10px;
 		min-height: auto;
 	}
+	${(props) => props.$glass && `
+		@media ${compactPhone} {
+			margin-top: 12px;
+			padding-top: 0;
+			gap: 6px;
+		}
+	`}
 `;
 
 const ProductTitle = styled.h1`
