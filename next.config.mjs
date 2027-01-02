@@ -79,6 +79,8 @@ const nextConfig = {
 		return config;
 	},
 	env: {
+		// Only expose the feature flag. The relay credential stays on the server.
+		META_RELAY_READY: String((process.env.TRACKING_RELAY_SECRET || "").length >= 32),
 		REACT_APP_API_URL: "/api",
 		REACT_APP_MAIN_URL: process.env.NEXT_PUBLIC_MAIN_URL || "",
 		REACT_APP_GOOGLE_CLIENT_ID: process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID || "",

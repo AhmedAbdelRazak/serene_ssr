@@ -93,7 +93,11 @@ const Cart = () => {
 	const [city, setCity] = useState(() => initialDraft.city || "");
 	const [zipcode, setZipCode] = useState(() => initialDraft.zipcode || "");
 	const [comments, setComments] = useState(() => initialDraft.comments || "");
-	const [coupon, setCoupon] = useState(() => initialDraft.coupon || "");
+	const [coupon, setCoupon] = useState(() => String(initialDraft.coupon || "").trim());
+	const [couponOpen, setCouponOpen] = useState(() => Boolean(coupon));
+	const [couponError, setCouponError] = useState("");
+	const [checkingCoupon, setCheckingCoupon] = useState(false);
+	const couponPending = useRef(false);
 	const [accountType, setAccountType] = useState(
 		() => initialDraft.accountType || ""
 	);
@@ -108,6 +112,7 @@ const Cart = () => {
 					total_amount - Number(total_amount) * (appliedCoupon.discount / 100)
 				)
 			: Number(total_amount);
+	const couponSavings = (Number(total_amount) - Number(checkoutValue.toFixed(2))).toFixed(2);
 
 	const updateStep = (nextStep) => {
 		setStep((prevStep) => {
@@ -116,27 +121,39 @@ const Cart = () => {
 		});
 	};
 
-	const handleApplyCoupon = () => {
-		readSingleCoupon(coupon)
-			.then((data) => {
-				if (data.error) {
-					message.error("Coupon is not available, please try another one");
-					setGoodCoupon(false);
-				} else if (new Date(data.expiry) < new Date()) {
-					message.error("Coupon Expired. Please Try Another One");
-					setGoodCoupon(false);
-				} else if (data && data.length === 0) {
-					message.error("Coupon is not available, please try another one");
-					setGoodCoupon(false);
-				} else {
-					setGoodCoupon(true);
-					setAppliedCoupon(data[0]);
-				}
-			})
-			.catch((err) => {
-				console.log(err);
-				message.error("An error occurred while applying the coupon");
-			});
+	const handleApplyCoupon = async (event) => {
+		event.preventDefault();
+		const code = coupon.trim();
+		if (!code || couponPending.current) return;
+
+		couponPending.current = true;
+		setCheckingCoupon(true);
+		setCoupon(code);
+		setCouponError("");
+		try {
+			const data = await readSingleCoupon(code);
+			if (!Array.isArray(data)) throw new Error("Invalid coupon response");
+			if (!data.length) {
+				setCouponError("We couldn't find that coupon code.");
+				return;
+			}
+			const match = data[0];
+			const expires = Date.parse(match.expiry);
+			if (!Number.isFinite(expires) || !Number.isFinite(match.discount)) {
+				throw new Error("Invalid coupon details");
+			}
+			if (expires <= Date.now()) {
+				setCouponError("This coupon has expired.");
+				return;
+			}
+			setAppliedCoupon(match);
+			setGoodCoupon(true);
+		} catch {
+			setCouponError("We couldn't check your coupon right now.");
+		} finally {
+			couponPending.current = false;
+			setCheckingCoupon(false);
+		}
 	};
 
 	useEffect(() => {
@@ -422,34 +439,53 @@ const Cart = () => {
 						goodCoupon={goodCoupon}
 					/>
 					<CouponWrapper>
-						<div className='row'>
-							<div className='col-md-6 my-auto'>
+						<div role='status'>
+							{goodCoupon && appliedCoupon && (
+								<strong>
+									Coupon applied. You save ${couponSavings} ({appliedCoupon.discount}% off).
+								</strong>
+							)}
+						</div>
+						<button
+							type='button'
+							aria-expanded={couponOpen}
+							aria-controls='checkout-coupon'
+							onClick={() => setCouponOpen((open) => !open)}
+						>
+							{goodCoupon ? "Change coupon" : "Have a coupon code?"}
+							<span aria-hidden='true'>{couponOpen ? " −" : " +"}</span>
+						</button>
+						<div id='checkout-coupon' hidden={!couponOpen}>
+							<form onSubmit={handleApplyCoupon} aria-busy={checkingCoupon}>
 								<Input
 									type='text'
 									name='coupon'
+									aria-label='Coupon code'
+									aria-invalid={Boolean(couponError)}
+									aria-describedby={couponError ? "coupon-error" : undefined}
 									placeholder='Enter Coupon Code'
 									value={coupon}
-									onChange={(e) => setCoupon(e.target.value)}
-								/>
-							</div>
-
-							<div className='col-md-6 mx-auto text-center my-auto'>
-								<ApplyCouponButton onClick={handleApplyCoupon}>
-									Apply Coupon
-								</ApplyCouponButton>
-							</div>
-							{goodCoupon ? (
-								<div
-									style={{
-										fontSize: "0.78rem",
-										fontWeight: "bold",
-										color: "darkgreen",
+									readOnly={checkingCoupon}
+									onChange={(e) => {
+										setCoupon(e.target.value);
+										setCouponError("");
 									}}
+								/>
+								<ApplyCouponButton
+									type='submit'
+									disabled={!coupon.trim() || checkingCoupon}
 								>
-									Congrats! You got {appliedCoupon && appliedCoupon.discount}%
-									OFF of your purchase.
+									{checkingCoupon ? "Checking…" : "Apply Coupon"}
+								</ApplyCouponButton>
+							</form>
+							{couponError && (
+								<div id='coupon-error' role='alert'>
+									{couponError}{" "}
+									{goodCoupon
+										? "Your current discount still applies."
+										: "You can continue without a coupon."}
 								</div>
-							) : null}
+							)}
 						</div>
 					</CouponWrapper>
 					<StepTransition step={step}>
@@ -573,44 +609,62 @@ const StepIndicator = styled.p`
 `;
 
 const CouponWrapper = styled.div`
-	margin: 20px 0;
-	display: flex;
-	justify-content: center;
-	input {
-		width: 100%;
+	margin: 4px auto 12px;
+	max-width: 440px;
+	text-align: center;
+	color: #005f4e;
+	font-size: 0.9rem;
+
+	> button {
+		background: transparent;
+		border: 0;
+		color: inherit;
+		min-height: 44px;
+		text-decoration: underline;
+		cursor: pointer;
 	}
 
-	@media (max-width: 670px) {
-		input {
-			width: 100%;
-		}
+	form {
+		display: flex;
+		gap: 8px;
+	}
+
+	button:focus-visible,
+	input:focus-visible {
+		outline: 2px solid #005f4e;
+		outline-offset: 2px;
+	}
+
+	[role="alert"] {
+		margin-top: 6px;
+		color: #9b281e;
 	}
 `;
 
 const Input = styled.input`
+	flex: 1;
+	min-width: 0;
 	padding: 10px;
-	margin: 10px 0;
 	border: 1px solid #ccc;
 	border-radius: 5px;
 	font-size: 1rem;
 `;
 
 const ApplyCouponButton = styled.button`
+	min-height: 44px;
 	padding: 5px 10px;
-	background-color: #005f4e;
-	color: white;
-	border: none;
+	background-color: white;
+	color: #005f4e;
+	border: 1px solid currentColor;
 	border-radius: 5px;
 	cursor: pointer;
-	&:hover {
+	&:hover:enabled {
 		background-color: #00493e;
+		color: white;
 	}
 
-	@media (max-width: 700px) {
-		padding: 5px;
-		font-size: 13px;
-		width: 50%;
-		text-align: center;
-		margin: auto;
+	&:disabled {
+		color: #666;
+		cursor: default;
 	}
 `;

@@ -69,8 +69,9 @@ export function trackCommerceEvent({ name, items = [], value, analyticsValue, cu
 			// A browser tag failure still allows the consented server event.
 		}
 	}
-	if (eventName !== "Purchase") {
-		void fetch("/api/track/conversion", {
+	if (eventName !== "Purchase" && process.env.META_RELAY_READY === "true") {
+		// The production proxy sends /api/* directly to the store backend.
+		void fetch("/storefront-events/conversion", {
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
 			body: JSON.stringify({ eventName, eventId: id, sourcePath: page.page_path, currency, value: total, contents }),

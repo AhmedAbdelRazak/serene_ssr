@@ -468,14 +468,14 @@ export const createOrder = (token, createOrderData, paymentToken, userId) => {
     .catch((err) => console.log(err));
 };
 
-export const readSingleCoupon = (coupon) => {
-  return fetch(`${process.env.REACT_APP_API_URL}/coupon/byname/${coupon}`, {
-    method: "GET",
-  })
-    .then((response) => {
-      return response.json();
-    })
-    .catch((err) => console.log(err));
+export const readSingleCoupon = async (coupon) => {
+  const code = coupon.trim();
+  if (!code || code === "." || code === "..") return [];
+  const response = await fetch(
+    `${process.env.REACT_APP_API_URL}/coupon/byname/${encodeURIComponent(code)}`
+  );
+  if (!response.ok) throw new Error("Coupon lookup failed");
+  return response.json();
 };
 
 export const getAllAds = (token) => {
